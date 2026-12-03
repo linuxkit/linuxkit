@@ -85,6 +85,13 @@ RUN set -e && \
 
 WORKDIR /linux
 
+# A variant (EXTRA=-rt) needs its directory (5.11.x-rt): without it the build would
+# silently produce the plain kernel under the variant's name.
+RUN if [ -n "${EXTRA}" ] && [ ! -d "/src/${KERNEL_SERIES}${EXTRA}" ]; then \
+        echo "EXTRA=${EXTRA}: no variant directory ${KERNEL_SERIES}${EXTRA}" >&2; \
+        exit 1; \
+    fi
+
 # Apply local specific patches if present
 RUN set -e && \
     if [ -n "${EXTRA}" ] && [ -d /src/${KERNEL_SERIES}${EXTRA}/patches ]; then \
