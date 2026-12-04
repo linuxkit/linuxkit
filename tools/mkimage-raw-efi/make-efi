@@ -20,14 +20,17 @@ case $ARCH in
 x86_64)
   BOOTFILE_SRC=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
   BOOTFILE_DST=BOOTX64.EFI
+  EFI_ARCH=x64
   ;;
 aarch64)
   BOOTFILE_SRC=/usr/lib/systemd/boot/efi/systemd-bootaa64.efi
   BOOTFILE_DST=BOOTAA64.EFI
+  EFI_ARCH=aa64
   ;;
 riscv64)
   BOOTFILE_SRC=/usr/lib/systemd/boot/efi/systemd-bootriscv64.efi
   BOOTFILE_DST=BOOTRISCV64.EFI
+  EFI_ARCH=riscv64
   ;;
 esac
 
@@ -63,6 +66,7 @@ ukify build --linux=$KERNEL \
             --initrd=$INITRD \
             --cmdline="$CMDLINE text" \
             --os-release=$OS_RELEASE \
+            --efi-arch=$EFI_ARCH \
             --output=$UKI_FILE
 
 # FAT filesystem config
