@@ -72,7 +72,10 @@ ukify build --linux=$KERNEL \
 # FAT filesystem config
 FAT_SIZE=32
 SECTOR_SIZE=512
-SECTORS_PER_CLUSTER=8
+# One sector per cluster keeps FAT32 above its minimum cluster count for small ESPs.
+SECTORS_PER_CLUSTER=1
+# FAT32 needs at least 65525 clusters; firmware that counts clusters treats fewer as FAT16 and cannot read the ESP.
+FAT32_MIN_CLUSTERS=65525
 # these always include the Boot Sector and FS Information Sector (sector 0 and 1) among others for FAT32
 RESERVED_SECTORS=32
 
@@ -89,6 +92,11 @@ ESP_DIR_CLUSTERS=5
 ESP_DATA_CLUSTERS=$(( $(clusters $UKI_FILE_SIZE) + $(clusters $EFI_FILE_SIZE) + $(clusters $SYSTEMD_BOOT_FILE_SIZE) + $ESP_DIR_CLUSTERS ))
 ESP_DATA_SECTORS=$(( $ESP_DATA_CLUSTERS * $SECTORS_PER_CLUSTER ))
 ESP_DATA_SIZE=$(( $ESP_DATA_SECTORS * $SECTOR_SIZE ))
+# snap small ESPs up to exactly the FAT32 minimum number of clusters
+if [ $(( $ESP_DATA_SECTORS / $SECTORS_PER_CLUSTER )) -lt $FAT32_MIN_CLUSTERS ]; then
+  ESP_DATA_SECTORS=$(( $FAT32_MIN_CLUSTERS * $SECTORS_PER_CLUSTER ))
+  ESP_DATA_SIZE=$(( $ESP_DATA_SECTORS * $SECTOR_SIZE ))
+fi
 
 # File Allocation Table Sectors = (clusters + 2) * bytes per FAT entry / sector size, rounded up
 FILE_ALLOCATION_TABLE_SECTORS=$(( ( ( $ESP_DATA_SECTORS / $SECTORS_PER_CLUSTER + 2 ) * ( $FAT_SIZE / 8 ) + $SECTOR_SIZE - 1 ) / $SECTOR_SIZE ))
@@ -109,6 +117,12 @@ ESP_FILE_SIZE_SECTORS=$(( $ESP_FILE_SIZE_KB * 1024 / $SECTOR_SIZE ))
 # create a raw disk with an EFI boot partition
 # Stuff it into a FAT filesystem, making it as small as possible.
 mkfs.vfat -v -F $FAT_SIZE -S $SECTOR_SIZE -s $SECTORS_PER_CLUSTER -R $RESERVED_SECTORS -C $ESP_FILE $(( $ESP_FILE_SIZE_KB )) > /dev/null
+# mkfs.vfat only warns when FAT32 has too few clusters, so check: such an ESP builds but does not boot
+ESP_CLUSTERS=$(fsck.fat -vn $ESP_FILE | awk '/data clusters/ {print $1}')
+if [ "${ESP_CLUSTERS:-0}" -lt $FAT32_MIN_CLUSTERS ]; then
+  echo "ESP has ${ESP_CLUSTERS:-unknown} clusters, under the FAT32 minimum of $FAT32_MIN_CLUSTERS" >&2
+  exit 1
+fi
 echo "mtools_skip_check=1" >> /etc/mtools.conf && \
 mmd -i $ESP_FILE ::/EFI
 mmd -i $ESP_FILE ::/EFI/BOOT
