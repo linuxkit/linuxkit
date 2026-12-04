@@ -3,7 +3,7 @@
  iso-efi:        linuxkit/mkimage-iso-efi:a4c4ba10a8c9c65c125b7228b3f2392da0857f47
  iso-efi-initrd: linuxkit/mkimage-iso-efi-initrd:cf1c0e21963319e07ff8e52b7fb200a8fbd4b124
  raw-bios:       linuxkit/mkimage-raw-bios:533516d76cf07808d705068fa1565f9ca9064de9
- raw-efi:        linuxkit/mkimage-raw-efi:de458288872b04640a56c7e511c358811fc2d703
+ raw-efi:        linuxkit/mkimage-raw-efi:8fb9ddccfd9486c34a119cf5b7f1f9231d9eb70c
  squashfs:       linuxkit/mkimage-squashfs:3ace629b3b6fd6ce362eb3644d833fa82820117d
  erofs:          linuxkit/mkimage-erofs:0cd8be00fdf03b4dbf585d79da9c866c3337f48f
  gcp:            linuxkit/mkimage-gcp:7f220881aed6336708b62afea9820e436b573cea
