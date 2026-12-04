@@ -85,6 +85,13 @@ RUN set -e && \
 
 WORKDIR /linux
 
+# A variant (EXTRA=-rt) needs its directory (5.11.x-rt): without it the build would
+# silently produce the plain kernel under the variant's name.
+RUN if [ -n "${EXTRA}" ] && [ ! -d "/src/${KERNEL_SERIES}${EXTRA}" ]; then \
+        echo "EXTRA=${EXTRA}: no variant directory ${KERNEL_SERIES}${EXTRA}" >&2; \
+        exit 1; \
+    fi
+
 # Apply local specific patches if present
 RUN set -e && \
     if [ -n "${EXTRA}" ] && [ -d /src/${KERNEL_SERIES}${EXTRA}/patches ]; then \
@@ -120,8 +127,8 @@ RUN case $(uname -m) in \
         ;; \
     esac  && \
     cp /src/${KERNEL_SERIES}/config-$(uname -m) ${KERNEL_DEF_CONF}; \
-    if [ -n "${EXTRA}" ] && [ -f "/src/${KERNEL_SERIES}-${EXTRA}/config-$(uname -m)" ]; then \
-        cat /src/${KERNEL_SERIES}-${EXTRA}/config-$(uname -m) >> ${KERNEL_DEF_CONF}; \
+    if [ -n "${EXTRA}" ] && [ -f "/src/${KERNEL_SERIES}${EXTRA}/config-$(uname -m)" ]; then \
+        cat /src/${KERNEL_SERIES}${EXTRA}/config-$(uname -m) >> ${KERNEL_DEF_CONF}; \
     fi; \
     sed -i "s/CONFIG_LOCALVERSION=\"-linuxkit\"/CONFIG_LOCALVERSION=\"-linuxkit${EXTRA}${DEBUG}\"/" ${KERNEL_DEF_CONF}; \
     if [ -n "${DEBUG}" ]; then \
