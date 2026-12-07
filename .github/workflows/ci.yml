@@ -365,7 +365,7 @@ jobs:
       run: |
         export DEBIAN_FRONTEND=noninteractive
         sudo apt-get update
-        sudo apt-get install -qy qemu-utils qemu-system-x86 expect
+        sudo apt-get install -qy qemu-utils qemu-system-x86 ovmf expect
 
     - name: Restore RTF From Cache
       id: cache-rtf
