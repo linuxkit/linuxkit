@@ -131,6 +131,13 @@ build: $(addprefix build-,$(KERNELS))
 push: $(addprefix push-,$(KERNELS))
 show-tags: $(addprefix show-tag-,$(KERNELS))
 
+# Reuse published images from another revision. The helper honors make -n;
+# '+' lets it discover and print the individual commands during a dry run.
+FROM?=master
+.PHONY: retag
+retag:
+	+@python3 retag.py --from "$(FROM)" --make "$(MAKE)"
+
 build-%: buildkernel-% buildtools-%;
 
 buildkernel-%: buildkerneldeps-% buildplainkernel-% builddebugkernel-%;
