@@ -27,6 +27,7 @@ func pushAWSCmd() *cobra.Command {
 		sriovNet    string
 		uefi        bool
 		tpm         bool
+		arch        string
 	)
 	cmd := &cobra.Command{
 		Use:   "aws",
@@ -46,6 +47,12 @@ func pushAWSCmd() *cobra.Command {
 			if sriovNet != "" {
 				*sriovNetFlag = sriovNet
 			}
+
+			awsArch, archUEFI, err := awsArchBootMode(arch, uefi)
+			if err != nil {
+				return err
+			}
+			uefi = archUEFI
 
 			if !uefi && tpm {
 				return fmt.Errorf("cannot use tpm without uefi mode")
@@ -148,7 +155,7 @@ func pushAWSCmd() *cobra.Command {
 
 			regParams := &ec2.RegisterImageInput{
 				Name:         aws.String(name), // Required
-				Architecture: aws.String("x86_64"),
+				Architecture: aws.String(awsArch),
 				BlockDeviceMappings: []*ec2.BlockDeviceMapping{
 					{
 						DeviceName: aws.String("/dev/sda1"),
@@ -188,6 +195,19 @@ func pushAWSCmd() *cobra.Command {
 	cmd.Flags().StringVar(&sriovNet, "sriov", "", "SRIOV network support, set to 'simple' to enable 82599 VF networking")
 	cmd.Flags().BoolVar(&uefi, "uefi", false, "Enable uefi boot mode.")
 	cmd.Flags().BoolVar(&tpm, "tpm", false, "Enable tpm device.")
+	cmd.Flags().StringVar(&arch, "arch", "x86_64", "Architecture of the image, x86_64 (amd64) or arm64 (aarch64). arm64 implies --uefi.")
 
 	return cmd
+}
+
+// awsArchBootMode maps arch to the EC2 architecture name and returns the uefi
+// setting to use: EC2 boots arm64 images only in UEFI mode.
+func awsArchBootMode(arch string, uefi bool) (string, bool, error) {
+	switch arch {
+	case "x86_64", "amd64":
+		return "x86_64", uefi, nil
+	case "arm64", "aarch64":
+		return "arm64", true, nil
+	}
+	return "", false, fmt.Errorf("unsupported architecture %q, must be x86_64 or arm64", arch)
 }
