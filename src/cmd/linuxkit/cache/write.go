@@ -420,7 +420,9 @@ func (p *Provider) ImageInCache(ref *reference.Spec, trustedRef, architecture st
 }
 
 // ImageInRegistry takes an image name and checks that the image manifest or index to which it refers
-// exists in the registry.
+// exists in the registry. Only a 404 means the image is absent; any other lookup failure, such as
+// an unreachable mirror, is an error, since reading it as absent rebuilds a published image and
+// the push that follows overwrites it.
 func (p *Provider) ImageInRegistry(ref *reference.Spec, trustedRef, architecture string) (bool, error) {
 	image := ref.String()
 	remoteOptions := []remote.Option{remote.WithAuthFromKeychain(authn.DefaultKeychain)}
@@ -433,8 +435,10 @@ func (p *Provider) ImageInRegistry(ref *reference.Spec, trustedRef, architecture
 
 	desc, err := registry.GetRemote().Get(remoteRef, remoteOptions...)
 	if err != nil {
-		log.Debugf("Retrieving image %s returned an error, ignoring: %v", image, err)
-		return false, nil
+		if isNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("looking up %s in registry: %w", image, err)
 	}
 	// first attempt as an index
 	ii, err := desc.ImageIndex()
