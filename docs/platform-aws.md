@@ -41,6 +41,14 @@ Alternatively, you can use the `AWS_BUCKET` environment variable to specify the 
 linuxkit push aws -bucket bucketname -timeout 1200 aws.raw
 ```
 
+The AMI is registered as `x86_64` by default. To push an arm64 (Graviton) image, such as one built with
+`linuxkit build --format raw-efi --arch arm64`, pass `--arch arm64`. EC2 boots arm64 images only in UEFI mode,
+so `--arch arm64` also turns on `--uefi`.
+
+```
+linuxkit push aws --bucket bucketname --arch arm64 --ena linuxkit-efi.img
+```
+
 ## Create an instance and connect to it
 
 With the image created, we can now create an instance.
