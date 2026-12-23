@@ -85,7 +85,7 @@ func (p *Provider) PushWithOptions(ctx context.Context, name, remoteName string,
 		if _, err := getPushRemote(ctx, ref, options...); err == nil {
 			log.Infof("image %s already exists in the registry, skipping", remoteName)
 			return nil
-		} else if !isPushNotFound(err) {
+		} else if !isNotFound(err) {
 			return err
 		}
 	}
@@ -116,7 +116,7 @@ func (p *Provider) PushWithOptions(ctx context.Context, name, remoteName string,
 			return fmt.Errorf("could not get digest for local image %s: %w", name, err)
 		}
 		desc, err := getPushRemote(ctx, ref, remoteOptions...)
-		if err != nil && !isPushNotFound(err) {
+		if err != nil && !isNotFound(err) {
 			return err
 		}
 		if err == nil && desc != nil && dig == desc.Digest {
@@ -145,7 +145,7 @@ func (p *Provider) PushWithOptions(ctx context.Context, name, remoteName string,
 
 		// get the existing image, if any
 		desc, err := getPushRemote(ctx, ref, remoteOptions...)
-		if err != nil && !isPushNotFound(err) {
+		if err != nil && !isNotFound(err) {
 			return err
 		}
 		if err == nil && desc != nil {
@@ -274,7 +274,7 @@ func cleanDanglingReferences(ii v1.ImageIndex) (v1.ImageIndex, error) {
 }
 
 // Only a missing reference should be treated as a reason to proceed with upload.
-func isPushNotFound(err error) bool {
+func isNotFound(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
