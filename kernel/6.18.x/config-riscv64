@@ -1,6 +1,6 @@
 #
 # Automatically generated file; DO NOT EDIT.
-# Linux/riscv 6.18.60 Kernel Configuration
+# Linux/riscv 6.18.71 Kernel Configuration
 #
 CONFIG_CC_VERSION_TEXT="gcc (Alpine 14.2.0) 14.2.0"
 CONFIG_CC_IS_GCC=y
@@ -283,6 +283,11 @@ CONFIG_VMCORE_INFO=y
 # CONFIG_KEXEC is not set
 # CONFIG_KEXEC_FILE is not set
 # end of Kexec and crash features
+
+#
+# Live Update and Kexec HandOver
+#
+# end of Live Update and Kexec HandOver
 # end of General setup
 
 CONFIG_64BIT=y
@@ -1958,7 +1963,6 @@ CONFIG_SATA_MOBILE_LPM_POLICY=0
 CONFIG_SATA_AHCI_PLATFORM=y
 # CONFIG_AHCI_DWC is not set
 # CONFIG_AHCI_CEVA is not set
-# CONFIG_SATA_INIC162X is not set
 # CONFIG_SATA_ACARD_AHCI is not set
 # CONFIG_SATA_SIL24 is not set
 CONFIG_ATA_SFF=y
@@ -2674,7 +2678,6 @@ CONFIG_TCG_TIS=m
 CONFIG_TCG_TIS_I2C_ATMEL=m
 CONFIG_TCG_TIS_I2C_INFINEON=m
 CONFIG_TCG_TIS_I2C_NUVOTON=m
-CONFIG_TCG_ATMEL=m
 CONFIG_TCG_INFINEON=m
 CONFIG_TCG_CRB=y
 CONFIG_TCG_VTPM_PROXY=m

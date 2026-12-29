@@ -1,5 +1,5 @@
 kernel:
-  image: linuxkit/kernel:6.18.60
+  image: linuxkit/kernel:6.18.71
   cmdline: console=ttyS1
   ucode: intel-ucode.cpio
 init:

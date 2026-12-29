@@ -1,6 +1,6 @@
 #
 # Automatically generated file; DO NOT EDIT.
-# Linux/x86 6.18.60 Kernel Configuration
+# Linux/x86 6.18.71 Kernel Configuration
 #
 CONFIG_CC_VERSION_TEXT="gcc (Alpine 14.2.0) 14.2.0"
 CONFIG_CC_IS_GCC=y
@@ -289,6 +289,7 @@ CONFIG_ARCH_HAS_MEMBARRIER_SYNC_CORE=y
 CONFIG_ARCH_SUPPORTS_MSEAL_SYSTEM_MAPPINGS=y
 CONFIG_HAVE_PERF_EVENTS=y
 CONFIG_GUEST_PERF_EVENTS=y
+CONFIG_PERF_GUEST_MEDIATED_PMU=y
 
 #
 # Kernel Performance Events And Counters
@@ -306,8 +307,13 @@ CONFIG_TRACEPOINTS=y
 CONFIG_VMCORE_INFO=y
 # CONFIG_KEXEC is not set
 # CONFIG_KEXEC_FILE is not set
-# CONFIG_KEXEC_HANDOVER is not set
 # end of Kexec and crash features
+
+#
+# Live Update and Kexec HandOver
+#
+# CONFIG_KEXEC_HANDOVER is not set
+# end of Live Update and Kexec HandOver
 # end of General setup
 
 CONFIG_64BIT=y
@@ -2216,7 +2222,6 @@ CONFIG_SATA_AHCI=y
 CONFIG_SATA_MOBILE_LPM_POLICY=0
 # CONFIG_SATA_AHCI_PLATFORM is not set
 # CONFIG_AHCI_DWC is not set
-# CONFIG_SATA_INIC162X is not set
 # CONFIG_SATA_ACARD_AHCI is not set
 # CONFIG_SATA_SIL24 is not set
 CONFIG_ATA_SFF=y
