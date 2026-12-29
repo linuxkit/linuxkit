@@ -45,6 +45,32 @@ class CrossBuildTests(unittest.TestCase):
                 after.write_text(before.read_text().replace(key + '=', key + '=CHANGED'))
                 self.assertTrue(config.compare(before, after), key)
 
+    def test_unused_native_cpu_detection_can_differ_in_both_directions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            native, cross = [Path(directory) / name for name in ('native', 'cross')]
+            native.write_text('CONFIG_X86_64=y\nCONFIG_CC_HAS_MARCH_NATIVE=y\n'
+                              '# CONFIG_X86_NATIVE_CPU is not set\nCONFIG_MODVERSIONS=y\n')
+            cross.write_text(native.read_text().replace('CONFIG_CC_HAS_MARCH_NATIVE=y',
+                                                        '# CONFIG_CC_HAS_MARCH_NATIVE is not set'))
+            self.assertEqual(config.compare(native, cross), [])
+            self.assertEqual(config.compare(cross, native), [])
+            # Other feature changes must still be rejected alongside this one.
+            cross.write_text(cross.read_text().replace('CONFIG_MODVERSIONS=y',
+                                                      '# CONFIG_MODVERSIONS is not set'))
+            self.assertEqual(config.compare(native, cross), [('CONFIG_MODVERSIONS', 'y', 'n')])
+
+    def test_native_cpu_detection_drift_is_rejected_when_optimization_enabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            before, after = [Path(directory) / name for name in ('before', 'after')]
+            for old_native, new_native in [('y', 'y'), ('y', 'n'), ('n', 'y')]:
+                with self.subTest(before=old_native, after=new_native):
+                    before.write_text('CONFIG_CC_HAS_MARCH_NATIVE=y\n'
+                                      f'CONFIG_X86_NATIVE_CPU={old_native}\n')
+                    after.write_text('# CONFIG_CC_HAS_MARCH_NATIVE is not set\n'
+                                     f'CONFIG_X86_NATIVE_CPU={new_native}\n')
+                    self.assertIn(('CONFIG_CC_HAS_MARCH_NATIVE', 'y', 'n'),
+                                  config.compare(before, after))
+
     def test_microcode_newc_archive(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
