@@ -26,9 +26,9 @@ We publish the following kernel images:
 Each kernel image is tagged with:
 
 * the full kernel version, e.g. `linuxkit/kernel:6.6.13`. This is a multi-arch index, and should be used whenever possible.
-* the full kernel version plus hash of the files it was created from (git tree hash of the `./kernel` directory), e.g. `6.6.13-c0d96951e9892a7447a8e7965d2d6bd7e621c3fd`. This is a multi-arch index.
+* the full kernel version plus hash of the files it was created from (the per-series input hash described below), e.g. `6.6.13-c0d96951e9892a7447a8e7965d2d6bd7e621c3fd`. This is a multi-arch index.
 * the full kernel version plus architecture, e.g. `linuxkit/kernel:6.6.13-amd64` or `linuxkit/kernel:6.6.13-arm64`. Each of these is architecture specific.
-* the full kernel version plus hash of the files it was created from (git tree hash of the `./kernel` directory) plus architecture, e.g. `6.6.13-c0d96951e9892a7447a8e7965d2d6bd7e621c3fd-arm64`.
+* the full kernel version plus hash of the files it was created from (the per-series input hash described below) plus architecture, e.g. `6.6.13-c0d96951e9892a7447a8e7965d2d6bd7e621c3fd-arm64`.
 
 ### Debug Kernel Images
 
@@ -163,15 +163,21 @@ Throughout the document, the terms used are:
 * kernel version: actual semver version of a kernel, e.g. `6.6.13` or `5.15.27`
 * kernel series: major.minor version of a kernel, e.g. `6.6.x` or `5.15.x`
 
-Throughout this document, the architecture used is the kernel-recognized one, available
-on most systems as `uname -m`, e.g. `aarch64` or `x86_64`. You may be familiar with the alpine
-or golang one, e.g. `amd64` or `amd64`, which are not used here.
+Config filenames use kernel architecture names (`x86_64`, `aarch64`, and
+`riscv64`). The Makefile accepts both those names and the OCI/Go aliases
+`amd64` and `arm64` through `ARCH`.
 
-**Note:** After changing _and committing any changes_ to the kernel directory or any
-subdirectories, you must update tests, examples and other dependencies. This is done
-via:
+The per-series input hash combines committed files under `kernel/common/`, the
+committed series directory tree, and the expanded build commands and arguments
+for the plain kernel, debug kernel, bcc, and perf. Architecture selection and
+operational Makefile changes are outside this hash, so architectures share the
+same series tag. Tracked working-tree changes under `kernel/` add `-dirty`;
+the fingerprint itself uses committed inputs (`HASH_COMMIT`, default `HEAD`).
 
-```bash
+After committing changes that affect these inputs, update tests, examples, and
+other kernel references from the repository root:
+
+```sh
 make update-kernel-yamls
 ```
 
@@ -214,7 +220,7 @@ The targets and variants for building are as follows:
 
 * `make build` - make all kernels in the version list and their variants
 * `make build-<version>` - make all variants of a specific kernel version
-* `make buildkernel-<version>` - make all variants of a specific kernel version
+* `make buildkernel-<version>` - make the plain and debug kernels, without tools
 * `make buildplainkernel-<version>` - make just the provided version's kernel
 * `make builddebugkernel-<version>` - make just the provided version's debug kernel
 * `make buildtools-<version>` - make just the provided version's tools
@@ -228,56 +234,73 @@ Finally, for convenience:
 
 * `make list` - list all kernels in the version list
 
-By default, it builds for all supported architectures. To build just for a specific
-architecture:
+Run the build commands from `kernel/`. With `ARCH` unset or empty, every
+build target uses `SUPPORTED_ARCHES` in `kernel/Makefile`: `amd64`, `arm64`, and
+`riscv64`. The Makefile passes an explicit `--platforms` list to the plain kernel,
+debug kernel, bcc, and perf builds, independently of LinuxKit CLI defaults.
 
 ```sh
-make build ARCH=amd64
+make build                            # all active series and supported platforms
+make build-6.18.60                     # one version: plain, debug, bcc, and perf
+make build-6.18.60 ARCH=x86_64          # amd64 only
+make build-6.18.60 ARCH=amd64           # same
+make build-6.18.60 ARCH=aarch64         # arm64 only
+make build-6.18.60 ARCH=arm64           # same
+make build-6.18.60 ARCH=riscv64         # riscv64 only
 ```
 
-The variable `ARCH` should use the golang variants only, i.e. `amd64` and `arm64`.
+Replace the example version with an active version shown by `make list`.
+`ARCH` selects one architecture; other values and architecture lists are rejected.
+To select a subset of platforms, run the target once per architecture. This
+selection applies to component targets and to builds performed by `make push`.
+Outputs go to the LinuxKit cache by default, rather than the Docker image store.
 
-To build for multiple architectures, call it multiple times:
+The current recipes compile inside target-platform containers. Foreign platforms
+require emulation unless you provide native builders, and compilation under
+emulation can be extremely slow, especially for RISC-V. Selecting `ARCH` does not
+enable cross-compilation.
+
+Use Docker contexts to route builds to native machines. With contexts already
+configured, pass per-platform mappings through the CLI's `LINUXKIT_BUILDERS`
+environment variable:
 
 ```sh
-make build ARCH=amd64
-make build ARCH=arm64
+LINUXKIT_BUILDERS=linux/amd64=remote-amd64,linux/arm64=remote-arm64 make build
+LINUXKIT_BUILDERS=linux/amd64=remote-amd64 make build ARCH=x86_64
 ```
 
-When building for a specific architecture, the build process will use your local
-Docker, passing it `--platforms` for the architecture. If you have a builder on a different
-architecture, e.g. you are running on an Apple Silicon Mac (arm64) and want to build for
-`x86_64` without emulating (which can be very slow), you can use the `BUILDER` variable:
+`DOCKER_CONTEXT` selects a general context for platforms without explicit mappings.
+Without overrides, LinuxKit discovers contexts named `linuxkit-linux-<arch>`
+(for example, `linuxkit-linux-amd64`), then `desktop-linux`, then `default`.
+The Makefile does not implement a `BUILDER` variable or template interface.
+See [Docker contexts and container backends](docker-contexts.md) for precedence,
+connection settings, and troubleshooting.
+
+### Checking the kernel Makefile
+
+Run the offline regression checks from the repository root:
 
 ```sh
-make build ARCH=x86_64 BUILDER=remote-amd64-builder
+make -C kernel test
 ```
 
-Builder also supports a builder pattern. If `BUILDER` contains the string `{{.Arch}}`,
-it will be replaced with the architecture being built.
-
-For example:
-
-```sh
-make build ARCH=x86_64 BUILDER=remote-{{.Arch}}-builder
-make build ARCH=aarch64 BUILDER=remote-{{.Arch}}-builder
-```
-
-will build `x86_64` on `remote-amd64-builder` and `aarch64` on `remote-arm64-builder`.
-
-Finally, if no `BUILDER` is specified, the build will look for a builder named
-`linuxkit-linux-{{.Arch}}-builder`, e.g. `linuxkit-linux-amd64-builder` or
-`linuxkit-linux-arm64-builder`. If that builder does not exist, it will fall back to
-your local Docker setup.
+This runs `test_makefile.py` and `test_retag.py` with Python 3 and Git. The tests
+use temporary Git repositories and dry runs or a stub LinuxKit executable to
+check architecture selection, config-tool defaults, hashes, and retag behavior.
+They require no Docker daemon and do not compile kernels or contact registries.
+The LinuxKit CI workflow runs this target in the independent Kernel Build Tests job.
 
 ### Modifying the kernel config
 
 The process of modifying the kernel configuration is as follows:
 
-1. Create a `linuxkit/kconfig` container image: `make kconfig`. This is not pushed out. By default, this will be for your local architecture, but you can override it with `make kconfig ARCH=${ARCH}`, e.g. `make kconfig ARCH=arm64`. The image is tagged with the architecture, e.g. `linuxkit/kconfig:arm64`.
+1. Create a `linuxkit/kconfig` container image: `make kconfig`. This is not pushed out. By default, this will be for your local architecture, but you can override it with `make kconfig ARCH=${ARCH}`, e.g. `make kconfig ARCH=arm64`. The image is tagged with the kernel architecture name, e.g. `linuxkit/kconfig:aarch64` (also when selected with `ARCH=arm64`).
 1. Run a container based on `linuxkit/kconfig`.
 1. In the container, modify the config to suit your needs using normal kernel tools like `make defconfig` or `make menuconfig`.
 1. Save the config from the image.
+
+`make kconfigx` also selects one native platform by default, with the same `ARCH`
+overrides; its existing export behavior is unchanged.
 
 The `linuxkit/kconfig` image contains the patched sources
 for all support kernels and architectures in `/linux-<major>.<minor>.<rev>`.
