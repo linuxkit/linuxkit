@@ -5,6 +5,21 @@ env:
   TOTAL_SHARDS: 12   # change here once
 
 jobs:
+  kernel_build_tests:
+    name: Kernel Build Tests
+    runs-on: ubuntu-latest
+    steps:
+    - name: Check out code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.x'
+
+    - name: Test kernel build orchestration
+      run: make -C kernel test
+
   build:
     name: Build & Test
     strategy:
@@ -146,7 +161,7 @@ jobs:
 
     - name: Build Kernels
       # ensures that the kernel packages are in linuxkit cache when we need them for tests later
-      # no need for excluding s390x, as each build.yml in the kernel explicitly lists archs
+      # kernel/Makefile explicitly selects amd64, arm64, and riscv64
       run: |
         make OPTIONS="-v 2" -C kernel build
 

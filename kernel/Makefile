@@ -50,24 +50,28 @@ series_hash=$(shell (printf '%s\n' '$(SHARED_HASH)' '$(strip $(BUILD_COMMAND))' 
 
 REPO_ROOT:=$(shell git rev-parse --show-toplevel)
 
-# determine our architecture
-ARCH?=$(shell uname -m)
-BUILDERARCH=$(ARCH)
-ifneq ($(ARCH),)
-ifeq ($(ARCH),$(filter $(ARCH),x86_64 amd64))
-override ARCH=x86_64
-override BUILDERARCH=amd64
+# Keep the kernel build matrix independent of pkg build's default architectures.
+# Config tooling always needs one platform and defaults to the native host.
+ARCH?=
+SUPPORTED_ARCHES := amd64 arm64 riscv64
+VALID_ARCHES=$(SUPPORTED_ARCHES) x86_64 aarch64
+ifneq ($(strip $(ARCH)),)
+ifneq ($(words $(ARCH)),1)
+$(error Invalid ARCH '$(ARCH)': select one of $(VALID_ARCHES))
 endif
-ifeq ($(ARCH),$(filter $(ARCH),aarch64 arm64))
-override ARCH=aarch64
-override BUILDERARCH=arm64
-endif
-ifeq ($(ARCH),riscv64)
-override BUILDERARCH=riscv64
+ifeq ($(filter $(VALID_ARCHES),$(strip $(ARCH))),)
+$(error Invalid ARCH '$(ARCH)': select one of $(VALID_ARCHES))
 endif
 endif
 
-BUILD_PLATFORM=linux/$(BUILDERARCH)
+# Kernel/config names and OCI platform names use different aliases.
+kernel_arch=$(if $(filter x86_64 amd64,$(1)),x86_64,$(if $(filter aarch64 arm64,$(1)),aarch64,$(if $(filter riscv64,$(1)),riscv64,$(error Unsupported config architecture '$(1)'))))
+platform_arch=$(if $(filter x86_64,$(1)),amd64,$(if $(filter aarch64,$(1)),arm64,$(1)))
+COMMA := ,
+BUILD_PLATFORMS=$(subst $(SPACE),$(COMMA),$(addprefix linux/,$(if $(strip $(ARCH)),$(call platform_arch,$(call kernel_arch,$(ARCH))),$(SUPPORTED_ARCHES))))
+BUILD_PLATFORM_ARGS=--platforms $(BUILD_PLATFORMS)
+CONFIG_ARCH=$(call kernel_arch,$(if $(strip $(ARCH)),$(ARCH),$(shell uname -m)))
+CONFIG_PLATFORM=linux/$(call platform_arch,$(CONFIG_ARCH))
 
 .PHONY: notdirty
 notdirty:
@@ -116,10 +120,15 @@ TOOLS=bcc perf
 # kernel versions used for kconfig
 KERNEL_VERSIONS=$(call uniq,$(foreach l,$(KERNELS),$(word 1,$(subst -, ,$(l)))))
 
-.PHONY: build push setforce show-tags list
+.PHONY: build push setforce show-tags list test
+
+# Offline orchestration checks; no Docker daemon or kernel compilation needed.
+test:
+	python3 -m unittest -v test_makefile.py test_retag.py
 
 list:
-	@echo "Arch: $(ARCH)"
+	@echo "Arch: $(if $(strip $(ARCH)),$(call kernel_arch,$(ARCH)),all supported)"
+	@echo "Build platforms: $(BUILD_PLATFORMS)"
 	@echo "Kernels: $(KERNELS)"
 	@echo "Deprecated: $(DEPRECATED)"
 	@echo "Tools: $(TOOLS)"
@@ -147,12 +156,12 @@ buildkerneldeps-%: $(COMMON_DIR)/Dockerfile Makefile $(wildcard patches-$(call s
 buildplainkernel-%: buildkerneldeps-%
 	$(eval KERNEL_SERIES=$(call series,$*))
 	$(eval SERIES_HASH=$(call series_hash,$(KERNEL_SERIES)))
-	$(BUILD_COMMAND) $(FORCE) --platforms $(BUILD_PLATFORM) $(call kernel_build_args,$(KERNEL_SERIES)) --hash $(SERIES_HASH) --tag "$*-{{.Hash}}"
+	$(BUILD_COMMAND) $(FORCE) $(BUILD_PLATFORM_ARGS) $(call kernel_build_args,$(KERNEL_SERIES)) --hash $(SERIES_HASH) --tag "$*-{{.Hash}}"
 
 builddebugkernel-%: buildkerneldeps-%
 	$(eval KERNEL_SERIES=$(call series,$*))
 	$(eval SERIES_HASH=$(call series_hash,$(KERNEL_SERIES)))
-	$(BUILD_COMMAND) $(FORCE) --platforms $(BUILD_PLATFORM) $(call debug_build_args,$(KERNEL_SERIES)) --hash $(SERIES_HASH) --tag "$*-dbg-{{.Hash}}"
+	$(BUILD_COMMAND) $(FORCE) $(BUILD_PLATFORM_ARGS) $(call debug_build_args,$(KERNEL_SERIES)) --hash $(SERIES_HASH) --tag "$*-dbg-{{.Hash}}"
 
 push-%: notdirty build-% pushkernel-% tagbuilder-% pushtools-%;
 
@@ -194,7 +203,7 @@ buildtool-%:
 	$(eval KERNEL_VERSION=$(call toolkernel,$*))
 	$(eval KERNEL_SERIES=$(call series,$(KERNEL_VERSION)))
 	$(eval SERIES_HASH=$(call series_hash,$(KERNEL_SERIES)))
-	$(BUILD_COMMAND) $(FORCE) --platforms $(BUILD_PLATFORM) $(call tool_build_args,$(TOOL),$(KERNEL_SERIES)) --hash $(SERIES_HASH) --tag "$(KERNEL_VERSION)-{{.Hash}}"
+	$(BUILD_COMMAND) $(FORCE) $(BUILD_PLATFORM_ARGS) $(call tool_build_args,$(TOOL),$(KERNEL_SERIES)) --hash $(SERIES_HASH) --tag "$(KERNEL_VERSION)-{{.Hash}}"
 
 pushtools-%: $(addprefix pushtool-%$(RELEASESEP),$(TOOLS));
 
@@ -251,25 +260,25 @@ kconfig:
 	docker build --no-cache -f $(COMMON_DIR)/Dockerfile.kconfig \
 		--build-arg KERNEL_VERSIONS="$(KERNEL_VERSIONS)" \
 		--build-arg BUILD_IMAGE=$(IMAGE_BUILDER) \
-		--platform $(BUILD_PLATFORM) \
-		-t linuxkit/kconfig:$(ARCH)${KCONFIG_TAG_EXTENSION} .
+		--platform $(CONFIG_PLATFORM) \
+		-t linuxkit/kconfig:$(CONFIG_ARCH)${KCONFIG_TAG_EXTENSION} .
 
 kconfigx:
 ifeq (${KCONFIG_TAG},)
 	docker buildx build --no-cache -f $(COMMON_DIR)/Dockerfile.kconfigx \
-		--platform $(BUILD_PLATFORM) \
+		--platform $(CONFIG_PLATFORM) \
 		--output . \
 		--build-arg KERNEL_VERSIONS="$(KERNEL_VERSIONS)" \
 		--build-arg BUILD_IMAGE=$(IMAGE_BUILDER) \
-		-t linuxkit/kconfigx:$(ARCH)  .
+		-t linuxkit/kconfigx:$(CONFIG_ARCH)  .
 	cp linux_arm64/config-${KERNEL_VERSIONS}-arm64 config-${KERNEL_SERIES}-aarch64
 	cp linux_amd64/config-${KERNEL_VERSIONS}-amd64 config-${KERNEL_SERIES}-x86_64
 	cp linux_amd64/config-${KERNEL_VERSIONS}-riscv64 config-${KERNEL_SERIES}-riscv64
 else
 	docker buildx build --no-cache -f $(COMMON_DIR)/Dockerfile.kconfigx \
-		--platform $(BUILD_PLATFORM) --push \
+		--platform $(CONFIG_PLATFORM) --push \
 		--output . \
 		--build-arg KERNEL_VERSIONS="$(KERNEL_VERSIONS)" \
 		--build-arg BUILD_IMAGE=$(IMAGE_BUILDER) \
-		-t linuxkit/kconfigx:$(ARCH)${KCONFIG_TAG_EXTENSION}  .
+		-t linuxkit/kconfigx:$(CONFIG_ARCH)${KCONFIG_TAG_EXTENSION}  .
 endif
