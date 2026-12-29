@@ -1,0 +1,6 @@
+# SHA-256  filename  HTTPS source
+6d2a0927fb46f63bea2ca3eba237e0a6572b798c323933f74c5b02ae4e7b6544  musl-cross-make.tar.gz  https://codeload.github.com/richfelker/musl-cross-make/tar.gz/33ed1915d66485ac9a5efd5995410bca6cd8ff26
+a7b39bc69cbf9e25826c5a60ab26477001f7c08d85cec04bc0e29cabed6f3cc9  gcc-14.2.0.tar.xz  https://ftp.gnu.org/gnu/gcc/gcc-14.2.0/gcc-14.2.0.tar.xz
+0cdd76777a0dfd3dd3a63f215f030208ddb91c2361d2bcc02acec0f1c16b6a2e  binutils-2.44.tar.gz  https://ftp.gnu.org/gnu/binutils/binutils-2.44.tar.gz
+a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4  musl-1.2.5.tar.gz  https://musl.libc.org/releases/musl-1.2.5.tar.gz
+3507dd105b0a0e1101bd43d294472fccf853429a259a5fa7c67467bba318f8e9  linux-6.15.7.tar.xz  https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.15.7.tar.xz

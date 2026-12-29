@@ -1,0 +1,80 @@
+#!/bin/sh
+# Execute a command with compiler/binutils/sysroot settings for one target.
+set -eu
+
+usage() {
+    echo 'Usage: gcc-toolchain --list | TARGET COMMAND [ARG...]' >&2
+    echo 'Targets: amd64/x86_64, arm64/aarch64, riscv64 (when installed)' >&2
+    exit 1
+}
+[ "$#" -gt 0 ] || usage
+native_triple=$(gcc -dumpmachine)
+case "$native_triple" in
+    x86_64-*) native=amd64 ;;
+    aarch64-*) native=arm64 ;;
+    riscv64-*) native=riscv64 ;;
+    *) echo "Unsupported native GCC target: $native_triple" >&2; exit 1 ;;
+esac
+if [ "$1" = --list ]; then
+    [ "$#" -eq 1 ] || usage
+    for target in amd64 arm64 riscv64; do
+        case "$target" in
+            amd64) triple=x86_64-linux-musl ;;
+            arm64) triple=aarch64-linux-musl ;;
+            riscv64) triple=riscv64-linux-musl ;;
+        esac
+        if [ "$target" = "$native" ] || command -v "$triple-gcc" >/dev/null 2>&1; then
+            echo "$target"
+        fi
+    done
+    exit 0
+fi
+case "$1" in
+    amd64|x86_64) target=amd64; triple=x86_64-linux-musl ;;
+    arm64|aarch64) target=arm64; triple=aarch64-linux-musl ;;
+    riscv64) target=riscv64; triple=riscv64-linux-musl ;;
+    *) usage ;;
+esac
+shift
+[ "$#" -gt 0 ] || usage
+if [ "$target" = "$native" ]; then
+    CROSS_COMPILE=
+    CC=gcc
+    CXX=g++
+    TARGET_TRIPLE=$native_triple
+    SYSROOT=/
+    unset PKG_CONFIG_SYSROOT_DIR PKG_CONFIG_LIBDIR PKG_CONFIG_PATH
+else
+    CROSS_COMPILE=$triple-
+    CC=${CROSS_COMPILE}gcc
+    CXX=${CROSS_COMPILE}g++
+    TARGET_TRIPLE=$triple
+    command -v "$CC" >/dev/null 2>&1 || {
+        echo "No $target cross-compiler installed for $native build host" >&2
+        exit 1
+    }
+    SYSROOT=$($CC -print-sysroot)
+    [ -n "$SYSROOT" ] && [ -d "$SYSROOT" ] || {
+        echo "Missing sysroot for $TARGET_TRIPLE: $SYSROOT" >&2
+        exit 1
+    }
+    # Keep userspace feature probes from resolving native-host libraries.
+    PKG_CONFIG_SYSROOT_DIR=$SYSROOT
+    PKG_CONFIG_LIBDIR=$SYSROOT/lib/pkgconfig:$SYSROOT/usr/lib/pkgconfig:$SYSROOT/share/pkgconfig:$SYSROOT/usr/share/pkgconfig
+    PKG_CONFIG_PATH=
+    export PKG_CONFIG_SYSROOT_DIR PKG_CONFIG_LIBDIR PKG_CONFIG_PATH
+fi
+AR=${CROSS_COMPILE}ar
+AS=${CROSS_COMPILE}as
+LD=${CROSS_COMPILE}ld
+NM=${CROSS_COMPILE}nm
+OBJCOPY=${CROSS_COMPILE}objcopy
+OBJDUMP=${CROSS_COMPILE}objdump
+RANLIB=${CROSS_COMPILE}ranlib
+READELF=${CROSS_COMPILE}readelf
+STRIP=${CROSS_COMPILE}strip
+HOSTCC=gcc
+HOSTCXX=g++
+export CC CXX AR AS LD NM OBJCOPY OBJDUMP RANLIB READELF STRIP
+export CROSS_COMPILE HOSTCC HOSTCXX TARGET_TRIPLE SYSROOT
+exec "$@"
