@@ -23,6 +23,7 @@ import (
 
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/pkg/reference"
+	"github.com/containerd/platforms"
 	"github.com/docker/buildx/util/confutil"
 	"github.com/docker/buildx/util/progress"
 	dockercontainertypes "github.com/docker/docker/api/types/container"
@@ -38,7 +39,6 @@ import (
 	"github.com/moby/buildkit/frontend/dockerui"
 	"github.com/moby/buildkit/session"
 	"github.com/moby/buildkit/util/progress/progressui"
-	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/tonistiigi/fsutil"
 
 	// golint requires comments on non-main(test)
@@ -51,7 +51,6 @@ import (
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 	"github.com/moby/buildkit/frontend/dockerfile/linter"
 	"github.com/moby/buildkit/frontend/dockerfile/parser"
-	"github.com/moby/buildkit/frontend/dockerfile/shell"
 	"github.com/moby/buildkit/session/auth/authprovider"
 	"github.com/moby/buildkit/session/sshforward/sshprovider"
 	"github.com/moby/buildkit/session/upload/uploadprovider"
@@ -677,81 +676,65 @@ func (dr *dockerRunnerImpl) Build(ctx context.Context, tag, pkg, dockerContext, 
 			return fmt.Errorf("error parsing dockerfile from AST into stages %s: %v", dockerfileRef, err)
 		}
 
-		// fill optMetaArgs with args found while parsing Dockerfile
-		optMetaArgs := make(map[string]string)
-		for _, cmd := range metaArgs {
-			for _, metaArg := range cmd.Args {
-				optMetaArgs[metaArg.Key] = metaArg.ValueString()
-			}
+		// The frontend chooses its build platform from the first worker's first
+		// platform (frontend/dockerui/config.go). Use that same remote-worker
+		// identity, never the architecture of the machine running this CLI.
+		workers, err := client.ListWorkers(ctx)
+		if err != nil {
+			return fmt.Errorf("inspect BuildKit worker platforms: %w", err)
 		}
-		// replace parsed args with provided BuildArgs if keys found
-		for k, v := range imageBuildOpts.BuildArgs {
-			if _, found := optMetaArgs[k]; found {
-				optMetaArgs[k] = *v
-			}
+		if len(workers) == 0 || len(workers[0].Platforms) == 0 {
+			return fmt.Errorf("BuildKit has no worker platform")
 		}
-		optMetaArgsSlice := make([]string, 0, len(optMetaArgs))
-		for k, v := range optMetaArgs {
-			optMetaArgsSlice = append(optMetaArgsSlice, fmt.Sprintf("%s=%s", k, v))
+		targetPlatform, err := platforms.Parse(platform)
+		if err != nil {
+			return err
 		}
-
-		shlex := shell.NewLex(ast.EscapeToken)
-		// go through each stage, get the basename of the image, see if we have it in the linuxkit cache
+		bases, err := dockerfileBases(stages, metaArgs, imageBuildOpts.BuildArgs, targetPlatform, workers[0].Platforms[0], ast.EscapeToken)
+		if err != nil {
+			return fmt.Errorf("resolve Dockerfile bases: %w", err)
+		}
 		imageStores := map[string]string{}
-		for _, stage := range stages {
-			// check if we have args in FROM and replace them:
-			//   ARG IMAGE=linuxkit/img
-			//   FROM ${IMAGE} as src
-			// will be parsed as:
-			//   FROM linuxkit/img as src
-			name, _, err := shlex.ProcessWord(stage.BaseName, shell.EnvsFromSlice(optMetaArgsSlice))
-			if err != nil {
-				return fmt.Errorf("could not process word for image %s: %v", stage.BaseName, err)
-			}
-			if name == "" {
-				return fmt.Errorf("base name (%s) should not be blank", stage.BaseName)
-			}
-			// see if the provided image name is tagged (docker.io/linuxkit/foo:latest) or digested (docker.io/linuxkit/foo@sha256:abcdefg)
-			// if neither, we have an error
+		for _, base := range bases {
+			name := base.name
 			ref, err := reference.Parse(util.ReferenceExpand(name))
 			if err != nil {
-				return fmt.Errorf("could not resolve references for image %s: %v", name, err)
+				return fmt.Errorf("resolve base image %s: %w", name, err)
 			}
-			gdesc, err := c.FindDescriptor(&ref)
+			desc, err := c.FindDescriptor(&ref)
 			if err != nil {
-				return fmt.Errorf("invalid name %s", name)
+				return err
 			}
-			// 3 possibilities:
-			// 1. we found it, so we can use it
-			// 2. we did not find it, but we were told to pre-cache images, so we pull it down and then use it
-			// 3. we did not find it, and we were not told to pre-cache images, so we just skip it
-			switch {
-			case gdesc == nil && !preCacheImages:
-				log.Debugf("image %s not found in cache, buildkit will pull directly", name)
-				continue
-			case gdesc == nil && preCacheImages:
-				log.Debugf("image %s not found in cache, pulling to pre-cache", name)
-				parts := strings.SplitN(platform, "/", 2)
-				if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-					return fmt.Errorf("invalid platform %s, expected format os/arch", platform)
+			complete := desc != nil
+			if complete {
+				for _, required := range base.platforms {
+					exists, err := c.ImageInCache(&ref, "", required.Architecture)
+					if err != nil || !exists {
+						log.Debugf("cached base %s incomplete for %s: %v", name, required.Architecture, err)
+						complete = false
+					}
 				}
-				plats := []imagespec.Platform{{OS: parts[0], Architecture: parts[1]}}
-
-				if err := c.ImagePull(&ref, plats, false); err != nil {
-					return fmt.Errorf("unable to pull image %s for caching: %v", name, err)
-				}
-				gdesc2, err := c.FindDescriptor(&ref)
-				if err != nil {
-					return fmt.Errorf("invalid name %s", name)
-				}
-				if gdesc2 == nil {
-					return fmt.Errorf("image %s not found in cache after pulling", name)
-				}
-				imageStores[name] = gdesc2.Digest.String()
-			default:
-				log.Debugf("image %s found in cache", name)
-				imageStores[name] = gdesc.Digest.String()
 			}
+			if !complete {
+				if !preCacheImages {
+					// A partial OCI context masks registry content. Let BuildKit
+					// resolve the image itself rather than supplying a context
+					// that cannot satisfy a BUILDPLATFORM/TARGETPLATFORM stage.
+					log.Debugf("base %s lacks required cached platforms; letting BuildKit resolve it", name)
+					continue
+				}
+				if err := c.ImagePull(&ref, base.platforms, false); err != nil {
+					return fmt.Errorf("pre-cache base %s: %w", name, err)
+				}
+			}
+			desc, err = c.FindDescriptor(&ref)
+			if err != nil {
+				return err
+			}
+			if desc == nil {
+				return fmt.Errorf("missing cached descriptor for base %s", name)
+			}
+			imageStores[name] = desc.Digest.String()
 		}
 		if len(imageStores) > 0 {
 			// if we made it here, we found the reference
