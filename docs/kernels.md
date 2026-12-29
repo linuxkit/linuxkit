@@ -83,9 +83,9 @@ these are to be built for a specific version of the kernel. For
 the examples, we will assume 5.10.104; replace with your desired
 version.
 
-* source available to your modules - you need to get those on your own
+* your external module source code
 * kernel development headers - available in the `linuxkit/kernel` image as `kernel-dev.tar`, e.g. `linuxkit/kernel:5.10.104`
-* OS with sources and compiler - this **must** be the exact same version as that used to compile the kernel
+* the module-builder image recorded for that kernel, using the same target architecture as the kernel; this supplies the compatible compiler and build tools
 
 As described above, the `linuxkit/kernel` images include `kernel-dev.tar` which contains
 the headers and other files required to compile kernel modules against
@@ -93,11 +93,25 @@ the specific version of the kernel. Currently, the headers are not
 included in the initial RAM disk, but it is possible to compile custom
 modules offline and then include the modules in the initial RAM disk.
 
-The source is available as the same name as the `linuxkit/kernel` image, with the addition of `-builder` on the tag.
+The module-builder SDK is available under the same image name as the kernel,
+with `-builder` added to the version tag. It supplies the build environment;
+`kernel-dev.tar` from the kernel image supplies the matching development tree.
 For example:
 
 * `linuxkit/kernel:5.10.92` has builder `linuxkit/kernel:5.10.92-builder`
 * `linuxkit/kernel:5.15.15` has builder `linuxkit/kernel:5.15.15-builder`
+
+For a cross-built kernel, the original build can use a different platform variant
+of the SDK. Module builders use the variant for the kernel's **target** platform:
+for example, an arm64 worker may cross-build a RISC-V kernel, while its recorded
+SDK's riscv64 variant builds external modules natively. The SDK release and
+matching development archive define the supported environment; reproducing the
+original worker architecture is unnecessary.
+
+Select that target platform for the Docker build so both the kernel and builder
+stages resolve to the same architecture, for example
+`docker build --platform linux/riscv64 ...`. Take `kernel-dev.tar` from the exact kernel image you intend
+to run, including its hash and plain/debug variant.
 
 With the above in hand, you can create a multi-stage `Dockerfile` build to compile your modules.
 There is an [example](../test/cases/020_kernel/113_kmod_5.10.x), but
@@ -108,7 +122,7 @@ modules:
 FROM linuxkit/kernel:5.10.104 AS ksrc
 FROM linuxkit/kernel:5.10.104-builder AS build
 
-RUN apk add build-base
+RUN apk add build-base elfutils-dev
 
 COPY --from=ksrc /kernel-dev.tar /
 RUN tar xf kernel-dev.tar
@@ -129,14 +143,20 @@ As described above, the OS builder is referenced via `<kernel-image>-builder`, e
 `linuxkit/kernel:5.15.15-builder`.
 
 As a fallback, in case the `-builder` image is not available or you cannot access it from your development environment,
-you have 3 total places to determine the correct version of the OS image with sources and compiler:
+you have three ways to find the supported module-builder image:
 
 * `-builder` tag added to the kernel version, e.g. `linuxkit/kernel:5.10.104-builder`
 * labels on the kernel image, e.g. `docker inspect linuxkit/kernel:5.10.104 | jq -r '.[].Config.Labels["org.mobyproject.linuxkit.kernel.buildimage"]'`
 * `/kernel-builder` file in the kernel image
 
 You **should** use `-builder` tag as the `AS build` in your `Dockerfile`, but you **can** use
-the direct source, extracted from the labels or `/kernel-builder` file in the kernel image, in the `AS build`.
+the direct image reference, extracted from the label or `/kernel-builder` file in the kernel image, in the `AS build`.
+
+The label, file and versioned alias identify the same SDK image. Historical
+kernels can reference `linuxkit/alpine`; kernels built with the cross-compilation
+recipes reference `linuxkit/gcc`. Use the reference recorded with your kernel.
+`/kernel-toolchain` additionally records how that kernel was compiled; it is
+provenance information, rather than another environment required for modules.
 
 For example, in the case of `5.10.104`, the label and `/kernel-builder` file show `linuxkit/alpine:2be490394653b7967c250e86fd42cef88de428ba`,
 so you can use either `linuxkit/alpine:2be490394653b7967c250e86fd42cef88de428ba` or
@@ -168,11 +188,12 @@ Config filenames use kernel architecture names (`x86_64`, `aarch64`, and
 `amd64` and `arm64` through `ARCH`.
 
 The per-series input hash combines committed files under `kernel/common/`, the
-committed series directory tree, and the expanded build commands and arguments
+committed series directory tree, the compiler build-argument file content, and the expanded build commands and arguments
 for the plain kernel, debug kernel, bcc, and perf. Architecture selection and
 operational Makefile changes are outside this hash, so architectures share the
-same series tag. Tracked working-tree changes under `kernel/` add `-dirty`;
-the fingerprint itself uses committed inputs (`HASH_COMMIT`, default `HEAD`).
+same series tag. The common/series trees use `HASH_COMMIT` (default `HEAD`);
+the compiler selection file also contributes its actual content, including local
+overrides. Tracked working-tree changes under `kernel/` add `-dirty`.
 
 After committing changes that affect these inputs, update tests, examples, and
 other kernel references from the repository root:
@@ -241,12 +262,12 @@ debug kernel, bcc, and perf builds, independently of LinuxKit CLI defaults.
 
 ```sh
 make build                            # all active series and supported platforms
-make build-6.18.60                     # one version: plain, debug, bcc, and perf
-make build-6.18.60 ARCH=x86_64          # amd64 only
-make build-6.18.60 ARCH=amd64           # same
-make build-6.18.60 ARCH=aarch64         # arm64 only
-make build-6.18.60 ARCH=arm64           # same
-make build-6.18.60 ARCH=riscv64         # riscv64 only
+make build-6.18.71                     # one version: plain, debug, bcc, and perf
+make build-6.18.71 ARCH=x86_64          # amd64 only
+make build-6.18.71 ARCH=amd64           # same
+make build-6.18.71 ARCH=aarch64         # arm64 only
+make build-6.18.71 ARCH=arm64           # same
+make build-6.18.71 ARCH=riscv64         # riscv64 only
 ```
 
 Replace the example version with an active version shown by `make list`.
@@ -255,10 +276,23 @@ To select a subset of platforms, run the target once per architecture. This
 selection applies to component targets and to builds performed by `make push`.
 Outputs go to the LinuxKit cache by default, rather than the Docker image store.
 
-The current recipes compile inside target-platform containers. Foreign platforms
-require emulation unless you provide native builders, and compilation under
-emulation can be extremely slow, especially for RISC-V. Selecting `ARCH` does not
-enable cross-compilation.
+Kernel compilation runs in a build-platform `linuxkit/gcc` container. When the
+builder and requested target match, it uses native GCC; otherwise it selects the
+installed cross-compiler. amd64 and arm64 builders support all three targets.
+RISC-V builders support native RISC-V only. `ARCH` selects the output architecture;
+BuildKit's `BUILDPLATFORM` describes the actual worker, including remote workers.
+
+The pinned compiler reference lives in `kernel/common/build-args-compiler`. The
+same reference supplies `/kernel-builder`, the build-image label, and versioned
+builder aliases. Target package dependencies still come from the series'
+`BUILD_IMAGE` Alpine mirror. For the compiler package's build process and
+capabilities, see [tools/gcc](../tools/gcc/README.md).
+
+Ensure the pinned GCC image is published or available in the LinuxKit cache for
+the build host and target platforms. The kernel recipes consume it; they never
+build GCC themselves. Use a CLI built from this checkout: its base-image cache
+handling distinguishes `BUILDPLATFORM` from `TARGETPLATFORM` and skips internal
+Dockerfile stages. A partial cached index does not mask missing remote platforms.
 
 Use Docker contexts to route builds to native machines. With contexts already
 configured, pass per-platform mappings through the CLI's `LINUXKIT_BUILDERS`
@@ -276,6 +310,72 @@ The Makefile does not implement a `BUILDER` variable or template interface.
 See [Docker contexts and container backends](docker-contexts.md) for precedence,
 connection settings, and troubleshooting.
 
+### Cross-build output and validation
+
+Plain and debug kernels share the same target mapping, compiler selection, and
+packaging. Configuration checks tolerate changes only to compiler identity text
+and assembler/linker version bookkeeping. Changes to compiler capabilities,
+GCC plugins, hardening, or other kernel options fail with a diff for review.
+The build uses `olddefconfig` rather than waiting for interactive answers.
+
+Kernel compilation, firmware archive generation, installation and large archive
+creation run on the build host. The module-development archive is prepared from
+clean source in the target-native GCC image: only preparation tools and generated
+headers are rebuilt there, preserving the original `Module.symvers`, release,
+and any randomized-layout seed. This bounded step may use emulation for foreign
+targets; it does not recompile the kernel or its modules. As before, external
+module builds need their development dependencies (including `elfutils-dev` for
+objtool) installed in the builder environment. A final image-build check compiles
+one external module from the exported development tree in that same target SDK,
+using the normal module build command. It checks the module's ELF architecture
+and release, and compares its full vermagic with a module from the kernel build
+when available. Boot/module-load tests remain part of release validation.
+`/kernel-toolchain` records the actual build/target platforms, compiler image,
+compiler triple and tool versions.
+
+perf cross-builds libtraceevent and links against a signed target Alpine sysroot.
+Its feature probes use target headers/libraries and host build tools. The image
+includes its `FEATURE-DUMP` under `/usr/share/linuxkit-perf/` so native/cross feature
+coverage can be compared. BCC is assembled from the same target package set as
+before, with target Python content and kernel development headers. Package scripts
+are skipped during host-side extraction; a single target busybox invocation
+creates the runtime applet links.
+
+For a local compiler-image override, create a build-argument file:
+
+```sh
+printf 'GCC_IMAGE=linuxkit/gcc:<your-tag>\n' > /tmp/compiler.args
+make -C kernel build-6.18.71 ARCH=riscv64 COMPILER_ARGS=/tmp/compiler.args
+```
+
+Both the file content and its expanded recipe reference affect the kernel hash.
+Using a different compiler cannot silently reuse the default compiler's tag.
+
+After the offline checks, validate the real builds manually, one architecture at
+a time, from the repository root. First build the updated CLI and put it on PATH:
+
+```sh
+make local-build
+export PATH="$PWD/bin:$PATH"
+make -C kernel build-6.18.71 ARCH=arm64
+make -C kernel build-6.18.71 ARCH=amd64
+make -C kernel build-6.18.71 ARCH=riscv64
+```
+
+These commands build plain/debug kernels, perf and BCC. Check target ELF
+architectures and perf features, then build/load an external module using the
+packaged development headers and boot-test the kernels. Repeat on a native amd64
+builder to exercise the other host's cross-toolchains. For a configuration
+capability mismatch, regenerate/review the config with the actual compiler (the
+GCC-based `make kconfig` image also provides `gcc-toolchain`), retaining hardening.
+Docker-based kconfig tooling needs the compiler image in its Docker store or
+registry, rather than only the LinuxKit cache.
+
+This recipe change intentionally changes kernel hashes. Kernel versions and
+existing references remain unchanged pending the next release-version or series
+decision. Use the hash-qualified local candidates for validation; publication and
+moving version-only aliases belong to that release, not this local-build change.
+
 ### Checking the kernel Makefile
 
 Run the offline regression checks from the repository root:
@@ -284,9 +384,11 @@ Run the offline regression checks from the repository root:
 make -C kernel test
 ```
 
-This runs `test_makefile.py` and `test_retag.py` with Python 3 and Git. The tests
+This runs `test_makefile.py`, `test_retag.py`, and `test_cross_build.py` with
+Python 3 and Git. The tests
 use temporary Git repositories and dry runs or a stub LinuxKit executable to
-check architecture selection, config-tool defaults, hashes, and retag behavior.
+check architecture selection, config-tool defaults, compiler/hash/builder agreement,
+configuration validation, early microcode archive layout, and retag behavior.
 They require no Docker daemon and do not compile kernels or contact registries.
 The LinuxKit CI workflow runs this target in the independent Kernel Build Tests job.
 

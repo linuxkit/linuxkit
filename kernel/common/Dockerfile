@@ -1,6 +1,13 @@
+# syntax=docker/dockerfile:1
 ARG BUILD_IMAGE
-FROM ${BUILD_IMAGE} AS kernel-build
+ARG GCC_IMAGE
+FROM --platform=$BUILDPLATFORM ${GCC_IMAGE} AS kernel-source
 ARG BUILD_IMAGE
+ARG GCC_IMAGE
+ARG BUILDPLATFORM
+ARG TARGETPLATFORM
+ARG TARGETARCH
+RUN gcc-toolchain "$TARGETARCH" true
 RUN apk add \
     argp-standalone \
     automake \
@@ -27,6 +34,7 @@ RUN apk add \
     openssl \
     openssl-dev \
     patch \
+    python3 \
     rsync \
     sed \
     squashfs-tools \
@@ -44,44 +52,41 @@ ARG DEBUG
 # allows us to check for the existence /${KERNEL_SERIES}/patches to
 # build kernels without patches.
 COPY / /src/
+COPY common/kernel-target.sh /usr/local/lib/kernel-target.sh
+COPY common/kernel-make common/check-config.py common/build-kernel.sh common/microcode.py /usr/local/bin/
 
 RUN mkdir -p /out/src
 
 # Download and verify kernel
 # PGP keys: 589DA6B1 (greg@kroah.com) & 6092693E (autosigner@kernel.org) & 00411886 (torvalds@linux-foundation.org)
-RUN KERNEL_MAJOR=$(echo ${KERNEL_VERSION} | cut -d . -f 1) && \
-    KERNEL_MAJOR=v${KERNEL_MAJOR}.x && \
-    KERNEL_SOURCE=https://www.kernel.org/pub/linux/kernel/${KERNEL_MAJOR}/linux-${KERNEL_VERSION}.tar.xz && \
-    KERNEL_SHA256_SUMS=https://www.kernel.org/pub/linux/kernel/${KERNEL_MAJOR}/sha256sums.asc && \
-    KERNEL_PGP2_SIGN=https://www.kernel.org/pub/linux/kernel/${KERNEL_MAJOR}/linux-${KERNEL_VERSION}.tar.sign && \
-    curl -fsSLO ${KERNEL_SHA256_SUMS} && \
-    gpg2 -q --import /src/common/keys.asc && \
-    gpg2 --verify sha256sums.asc && \
-    KERNEL_SHA256=$(grep linux-${KERNEL_VERSION}.tar.xz sha256sums.asc | cut -d ' ' -f 1) && \
-    [ -f linux-${KERNEL_VERSION}.tar.xz ] || curl -fsSLO ${KERNEL_SOURCE} && \
-    echo "${KERNEL_SHA256}  linux-${KERNEL_VERSION}.tar.xz" | sha256sum -c - && \
-    xz -d linux-${KERNEL_VERSION}.tar.xz && \
-    curl -fsSLO ${KERNEL_PGP2_SIGN} && \
-    gpg2 --verify linux-${KERNEL_VERSION}.tar.sign linux-${KERNEL_VERSION}.tar && \
-    cat linux-${KERNEL_VERSION}.tar | tar --absolute-names -x && mv /linux-${KERNEL_VERSION} /linux && \
-    printf "KERNEL_SOURCE=${KERNEL_SOURCE}\n" > /out/kernel-source-info
+RUN set -eu; \
+    major=v$(echo "$KERNEL_VERSION" | cut -d . -f 1).x; \
+    base=https://www.kernel.org/pub/linux/kernel/$major; \
+    curl -fsSLO "$base/sha256sums.asc"; \
+    gpg2 -q --import /src/common/keys.asc; \
+    gpg2 --verify sha256sums.asc; \
+    checksum=$(awk -v file="linux-$KERNEL_VERSION.tar.xz" '$2 == file {print $1}' sha256sums.asc); \
+    test -n "$checksum"; \
+    curl -fsSLO "$base/linux-$KERNEL_VERSION.tar.xz"; \
+    printf '%s  %s\n' "$checksum" "linux-$KERNEL_VERSION.tar.xz" | sha256sum -c -; \
+    xz -d "linux-$KERNEL_VERSION.tar.xz"; \
+    curl -fsSLO "$base/linux-$KERNEL_VERSION.tar.sign"; \
+    gpg2 --verify "linux-$KERNEL_VERSION.tar.sign" "linux-$KERNEL_VERSION.tar"; \
+    tar -xf "linux-$KERNEL_VERSION.tar" -C /; \
+    mv "/linux-$KERNEL_VERSION" /linux; \
+    printf 'KERNEL_SOURCE=%s/linux-%s.tar.xz\n' "$base" "$KERNEL_VERSION" > /out/kernel-source-info
 
+# Microcode is target data. Package it on the build host without x86-only tools.
 WORKDIR /tmp
-# Download Intel ucode, create a CPIO archive for it, and keep it in the build context
-# so the firmware can also be referenced with CONFIG_EXTRA_FIRMWARE
 ENV UCODE_REPO=https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files
 ENV UCODE_COMMIT=microcode-20210608
-RUN set -e && \
-    if [ $(uname -m) == x86_64 ]; then \
-        git clone ${UCODE_REPO} ucode && \
-        cd ucode && \
-        git checkout ${UCODE_COMMIT} && \
-        iucode_tool --normal-earlyfw --write-earlyfw=/out/intel-ucode.cpio ./intel-ucode && \
-        cp license /out/intel-ucode-license.txt && \
-        mkdir -p /lib/firmware && \
-        cp -rav ./intel-ucode /lib/firmware; \
+RUN set -eu; if [ "$TARGETARCH" = amd64 ]; then \
+        git clone "$UCODE_REPO" ucode; \
+        cd ucode; git checkout "$UCODE_COMMIT"; \
+        microcode.py intel-ucode /out/intel-ucode.cpio; \
+        cp license /out/intel-ucode-license.txt; \
+        mkdir -p /lib/firmware; cp -a intel-ucode /lib/firmware/; \
     fi
-
 
 WORKDIR /linux
 
@@ -114,99 +119,49 @@ RUN set -e && \
 # Save kernel source
 RUN XZ_DEFAULTS="-T0" tar cJf /out/src/linux.tar.xz /linux
 
-# Kernel config
-RUN case $(uname -m) in \
-    x86_64) \
-        KERNEL_DEF_CONF=/linux/arch/x86/configs/x86_64_defconfig; \
-        ;; \
-    aarch64) \
-        KERNEL_DEF_CONF=/linux/arch/arm64/configs/defconfig; \
-        ;; \
-    riscv64) \
-        KERNEL_DEF_CONF=/linux/arch/riscv/configs/defconfig; \
-        ;; \
-    esac  && \
-    cp /src/${KERNEL_SERIES}/config-$(uname -m) ${KERNEL_DEF_CONF}; \
-    if [ -n "${EXTRA}" ] && [ -f "/src/${KERNEL_SERIES}${EXTRA}/config-$(uname -m)" ]; then \
-        cat /src/${KERNEL_SERIES}${EXTRA}/config-$(uname -m) >> ${KERNEL_DEF_CONF}; \
-    fi; \
-    sed -i "s/CONFIG_LOCALVERSION=\"-linuxkit\"/CONFIG_LOCALVERSION=\"-linuxkit${EXTRA}${DEBUG}\"/" ${KERNEL_DEF_CONF}; \
-    if [ -n "${DEBUG}" ]; then \
-        sed -i 's/CONFIG_PANIC_ON_OOPS=y/# CONFIG_PANIC_ON_OOPS is not set/' ${KERNEL_DEF_CONF}; \
-        cat /src/common/config${DEBUG} >> ${KERNEL_DEF_CONF}; \
-    fi && \
-    make defconfig && \
-    make oldconfig && \
-    if [ -z "${EXTRA}" ] && [ -z "${DEBUG}" ]; then diff -u .config ${KERNEL_DEF_CONF}; fi
+FROM --platform=$BUILDPLATFORM kernel-source AS kernel-build
+# All configuration, kernel compilation and installation execute on the host.
+RUN build-kernel.sh configure
+RUN build-kernel.sh build
+RUN build-kernel.sh install
 
+# Recreate development helpers for execution on the target. No host-built ELF
+# files are copied into this stage. Only preparation tools are built here.
+FROM --platform=$TARGETPLATFORM ${GCC_IMAGE} AS development
+ARG TARGETARCH
+RUN apk add --no-cache bc elfutils-dev openssl-dev python3
+COPY common/kernel-target.sh /usr/local/lib/kernel-target.sh
+COPY common/kernel-make common/check-config.py common/prepare-dev.sh /usr/local/bin/
+COPY --from=kernel-source /linux /linux
+COPY --from=kernel-build /development-input /expected
+RUN prepare-dev.sh
 
-# Kernel
-RUN make -j "$(getconf _NPROCESSORS_ONLN)" KCFLAGS="-fno-pie" && \
-    case $(uname -m) in \
-    x86_64) \
-        cp arch/x86_64/boot/bzImage /out/kernel; \
-        ;; \
-    aarch64) \
-        if [ -f arch/arm64/boot/Image.gz ]; then \
-            cp arch/arm64/boot/Image.gz /out/kernel; \
-        elif [ -f arch/arm64/boot/vmlinuz.efi ]; then \
-            cp arch/arm64/boot/vmlinuz.efi /out/kernel; \
-        else \
-            echo "Error: Neither Image.gz nor vmlinuz.efi found for aarch64" >&2; exit 1; \
-        fi \
-        ;; \
-    riscv64) \
-        if [ -f arch/riscv/boot/Image.gz ]; then \
-            cp arch/riscv/boot/Image.gz /out/kernel; \
-        elif [ -f arch/riscv/boot/vmlinuz.efi ]; then \
-            cp arch/riscv/boot/vmlinuz.efi /out/kernel; \
-        else \
-            echo "Error: Neither Image.gz nor vmlinuz.efi found for riscv64" >&2; exit 1; \
-        fi \
-        ;; \
-    esac && \
-    cp System.map /out && \
-    ([ -n "${DEBUG}" ] && cp vmlinux /out || true)
+# Archive/compress large output trees on the host, including development headers.
+FROM --platform=$BUILDPLATFORM kernel-build AS package
+COPY --from=development /linux /development
+COPY --from=development /development-version /development-version
+COPY common/export-dev.sh /usr/local/bin/
+RUN export-dev.sh /development /devroot "$(cat /development-version)" && \
+    tar -C /devroot -cf /out/kernel-dev.tar usr/src
 
-# Modules and Device Tree binaries
-RUN make INSTALL_MOD_PATH=/tmp/kernel-modules modules_install && \
-    ( DVER=$(basename $(find /tmp/kernel-modules/lib/modules/ -mindepth 1 -maxdepth 1)) && \
-      cd /tmp/kernel-modules/lib/modules/$DVER && \
-      rm -f build source && \
-      ln -s /usr/src/linux-headers-$DVER build ) && \
-    case $(uname -m) in \
-    aarch64) \
-        make INSTALL_DTBS_PATH=/tmp/kernel-modules/boot/dtb dtbs_install; \
-        ;; \
-    esac && \
-    ( cd /tmp/kernel-modules && tar cf /out/kernel.tar . )
+# Verify the documented module-builder SDK against the exact exported headers.
+# This compiles one small external module, not another kernel. The final image
+# depends on successful compilation and matching configuration/module metadata.
+FROM --platform=$TARGETPLATFORM ${GCC_IMAGE} AS module-builder-check
+ARG TARGETARCH
+RUN apk add --no-cache build-base elfutils-dev kmod
+COPY --from=package /devroot/usr/src /usr/src
+COPY --from=kernel-build /development-input /expected
+COPY common/check-module-builder.sh /usr/local/bin/
+RUN check-module-builder.sh
 
-# Headers (userspace API)
-RUN mkdir -p /tmp/kernel-headers/usr && \
-    make INSTALL_HDR_PATH=/tmp/kernel-headers/usr headers_install && \
-    ( cd /tmp/kernel-headers && tar cf /out/kernel-headers.tar usr )
-
-# Headers (kernel development)
-RUN DVER=$(basename $(find /tmp/kernel-modules/lib/modules/ -mindepth 1 -maxdepth 1)) && \
-    dir=/tmp/usr/src/linux-headers-$DVER && \
-    mkdir -p $dir && \
-    cp /linux/.config $dir && \
-    cp /linux/Module.symvers $dir && \
-    find . -path './include/*' -prune -o \
-           -path './arch/*/include' -prune -o \
-           -path './scripts/*' -prune -o \
-           -type f \( -name 'Makefile*' -o -name 'Kconfig*' -o -name 'Kbuild*' -o \
-                      -name '*.lds' -o -name '*.pl' -o -name '*.sh' -o \
-                      -name 'objtool' -o -name 'fixdep' -o -name 'randomize_layout_seed.h' \) | \
-         tar cf - -T - | (cd $dir; tar xf -) && \
-    ( cd /tmp && tar cf /out/kernel-dev.tar usr/src )
-
-RUN printf "${BUILD_IMAGE}" > /out/kernel-builder
+FROM --platform=$BUILDPLATFORM package AS verified-package
+COPY --from=module-builder-check /module-builder-checked /module-builder-checked
 
 FROM scratch
-ARG BUILD_IMAGE
+ARG GCC_IMAGE
 ENTRYPOINT []
 CMD []
 WORKDIR /
-LABEL org.mobyproject.linuxkit.kernel.buildimage=${BUILD_IMAGE}
-COPY --from=kernel-build /out/* /
+LABEL org.mobyproject.linuxkit.kernel.buildimage=${GCC_IMAGE}
+COPY --from=verified-package /out/* /
