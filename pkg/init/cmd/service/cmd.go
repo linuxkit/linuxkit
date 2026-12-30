@@ -118,32 +118,14 @@ func stop(ctx context.Context, service, sock, basePath string) (string, uint32, 
 		return "", 0, "loading container", err
 	}
 
-	task, err := ctr.Task(ctx, nil)
-	if err != nil {
-		return "", 0, "fetching task", err
-	}
-
 	id := ctr.ID()
-	pid := task.Pid()
-
-	err = task.Kill(ctx, 9)
-	if err != nil {
-		return "", 0, "killing task", err
+	var pid uint32
+	if task, err := ctr.Task(ctx, nil); err == nil {
+		pid = task.Pid()
 	}
 
-	_, err = task.Wait(ctx)
-	if err != nil {
-		return "", 0, "waiting for task to exit", err
-	}
-
-	_, err = task.Delete(ctx)
-	if err != nil {
-		return "", 0, "deleting task", err
-	}
-
-	err = ctr.Delete(ctx)
-	if err != nil {
-		return "", 0, "deleting container", err
+	if err := removeContainer(ctx, ctr); err != nil {
+		return "", 0, "removing container", err
 	}
 
 	return id, pid, "", nil
@@ -225,6 +207,11 @@ func start(ctx context.Context, service, sock, basePath, dumpSpec string) (strin
 	if err := task.Start(ctx); err != nil {
 		// Don't destroy the container here so it can be inspected for debugging.
 		return "", 0, "failed to start task", err
+	}
+
+	// Only now, as containerd would also replace a task which is created but not started yet.
+	if err := enableRestart(ctx, ctr, runtimeConfig.Restart); err != nil {
+		return "", 0, "enabling restart", err
 	}
 
 	return ctr.ID(), task.Pid(), "", nil

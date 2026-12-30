@@ -26,10 +26,11 @@ const (
 
 // Log provides access to a log by path or io.WriteCloser
 type Log interface {
-	Path(string) string                  // Path of the log file (may be a FIFO)
-	Open(string) (io.WriteCloser, error) // Opens a log stream
-	Dump(string)                         // Copies logs to the console
-	Symlink(string)                      // Symlinks to the log directory (if there is one)
+	Path(string) string                    // Path of the log file (may be a FIFO)
+	Open(string) (io.WriteCloser, error)   // Opens a log stream
+	Append(string) (io.WriteCloser, error) // Opens a log stream, keeping what is already logged
+	Dump(string)                           // Copies logs to the console
+	Symlink(string)                        // Symlinks to the log directory (if there is one)
 }
 
 // GetLog returns the log destination we should use.
@@ -73,6 +74,11 @@ func (f *fileLog) Path(n string) string {
 // Open a log file for the named service.
 func (f *fileLog) Open(n string) (io.WriteCloser, error) {
 	return os.OpenFile(f.localPath(n), os.O_WRONLY|os.O_CREATE, 0644)
+}
+
+// Append opens a log file for the named service, to write after its current contents.
+func (f *fileLog) Append(n string) (io.WriteCloser, error) {
+	return os.OpenFile(f.localPath(n), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0644)
 }
 
 // Dump copies logs to the console.
@@ -134,11 +140,20 @@ func (r *remoteLog) Open(n string) (io.WriteCloser, error) {
 		log.Fatal("Unable to create socketpair: ", err)
 	}
 	logFile := os.NewFile(uintptr(fds[0]), "")
+	// The logger gets its own copy. With this one open, writes would block
+	// instead of failing once the logger is gone.
+	defer syscall.Close(fds[1])
 
 	if err := sendToLogger(n, fds[1]); err != nil {
+		_ = logFile.Close()
 		return nil, err
 	}
 	return logFile, nil
+}
+
+// Append is the same as Open: the logging daemon keeps what it already has.
+func (r *remoteLog) Append(n string) (io.WriteCloser, error) {
+	return r.Open(n)
 }
 
 // Dump copies logs to the console.

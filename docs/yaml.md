@@ -349,6 +349,23 @@ which specifies some actions to take place when the container is being started.
 - `bindNS` specifies a namespace type and a path where the namespace from the container being created will be bound. This allows a namespace to be set up in an `onboot` container, and then
   using `net: path` for a `service` container to use that network namespace later.
 - `namespace` overrides the LinuxKit default containerd namespace to put the container in; only applicable to services.
+- `restart` starts the container again when it exits; only applicable to services. By default a service which exits stays stopped. The value is one of:
+  - `no`: do not restart it, for example to override the setting of an image.
+  - `always`: restart it whatever its exit status is.
+  - `on-failure`: restart it if its exit status is not zero. `on-failure:5` gives up after 5 restarts.
+
+  The restart is done by `containerd`, which looks for exited services every 10 seconds. The root filesystem is kept as the service left it, and the output goes to the same
+  logs as before. `service stop` stops the service for good. It cannot be used with `interfaces` or `bindNS`, which are only set up at the first start.
+
+For example, to restart `nginx` when it crashes:
+
+```yml
+services:
+  - name: nginx
+    image: nginx:alpine
+    runtime:
+      restart: on-failure
+```
 
 An example of using the `runtime` config to configure a network namespace with `wireguard` and then run `nginx` in that namespace is shown below:
 

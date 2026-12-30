@@ -94,6 +94,8 @@ github.com/containerd/containerd/v2/core/remotes/docker
 github.com/containerd/containerd/v2/core/remotes/docker/auth
 github.com/containerd/containerd/v2/core/remotes/docker/schema1
 github.com/containerd/containerd/v2/core/remotes/errors
+github.com/containerd/containerd/v2/core/runtime/restart
+github.com/containerd/containerd/v2/core/runtime/v2/logging
 github.com/containerd/containerd/v2/core/sandbox
 github.com/containerd/containerd/v2/core/sandbox/proxy
 github.com/containerd/containerd/v2/core/snapshots
