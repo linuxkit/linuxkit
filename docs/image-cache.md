@@ -60,6 +60,38 @@ is provided, it always will pull, independent of what is in the cache.
 The read process is smart enough to check each blob in the local cache before downloading
 it from a registry.
 
+## Slow or unreliable image pushes
+
+HTTP/2 can sometimes make large image pushes slow or unreliable with particular
+registries or network intermediaries. If uploads are unusually slow or fail with
+HTTP/2 errors such as `PROTOCOL_ERROR`, try disabling HTTP/2:
+
+```sh
+linuxkit cache push IMAGE --registry-http2=false
+linuxkit cache push IMAGE --remote-name DESTINATION --override --registry-http2=false
+```
+
+`--registry-http2` defaults to `true`, allowing normal HTTP negotiation. Setting it
+to `false` uses HTTP/1.1 for LinuxKit's own registry requests, including image
+uploads, authentication, lookups, pulls, and remote retagging. HTTPS and certificate
+validation remain enabled, including additional roots supplied with `--cert-file`.
+The setting applies equally to single-platform images, multi-platform indexes,
+and `--with-arch-tags` publication.
+
+The same global flag works with `linuxkit pkg build --push` and its `pkg push`
+alias. It does not configure Docker, BuildKit's registry traffic, or commands
+inside Dockerfile builds. This operational setting does not change image contents
+or package hashes and requires no package rebuild.
+
+The existing `GODEBUG=http2client=0` workaround remains supported. Leaving
+`--registry-http2=true` allows HTTP/2 but does not force it on against that setting.
+
+An HTTP/2 protocol failure is separate from the overall push timeout. For a slow
+connection, `cache push --timeout 4h` can allow more time; `--timeout 0` disables
+that deadline. Increasing the deadline alone does not fix protocol errors.
+For more evidence, add `--progress=plain --trace-upload`; see
+[upload diagnostics](cache-upload-trace.md).
+
 ## Docker context selection
 
 `linuxkit build --docker` reads images from the context chosen by `--context`,

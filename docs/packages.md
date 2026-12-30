@@ -112,6 +112,29 @@ linuxkit pkg build pkg/foo           # builds pkg/foo and places it in the linux
 linuxkit pkg build pkg/foo --docker  # builds pkg/foo and places it in the linuxkit cache and also loads it into docker
 ```
 
+#### Slow image pushes and HTTP/2
+
+HTTP/2 can sometimes make image pushes slow or unreliable with particular
+registries or network intermediaries. Disable it for LinuxKit's registry client
+with the global `--registry-http2=false` flag:
+
+```sh
+linuxkit pkg build --push --registry-http2=false pkg/foo
+linuxkit pkg build --push --nobuild --registry-http2=false pkg/foo
+linuxkit pkg build --push --release VERSION --registry-http2=false pkg/foo
+```
+
+The flag also works with `linuxkit cache push` and the `linuxkit pkg push` alias.
+It covers the package tag, release tag, and any architecture-specific tags written
+by LinuxKit. The default remains `true` (permit normal HTTP/2 negotiation).
+Disabling HTTP/2 uses HTTP/1.1 while retaining HTTPS, authentication, and custom
+certificate support. It changes transport behavior, not package hashes or build
+outputs, so already-built images can be pushed without rebuilding them.
+
+This flag does not configure Docker or BuildKit's own registry connections,
+including Dockerfile `FROM` pulls. See [image push troubleshooting](image-cache.md#slow-or-unreliable-image-pushes)
+for timeout and diagnostic options.
+
 #### Build Platforms
 
 By default, `linuxkit pkg build` builds for all supported platforms in the package's `build.yml`, whose syntax is available

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/linuxkit/linuxkit/src/cmd/linuxkit/registry"
 )
 
 const defaultUploadTraceInterval = 5 * time.Second
@@ -78,7 +79,7 @@ func newUploadTrace(image, destination string, writer io.Writer, interval time.D
 	now := time.Now()
 	t := &uploadTrace{id: hex.EncodeToString(id[:]), started: now, interval: interval, artifacts: map[traceArtifactKey]*traceArtifact{}, requests: map[uint64]*uploadRequestTrace{}, sessions: map[string]string{}, bindings: map[string]string{}, connections: map[net.Conn]string{}, points: []tracePoint{{at: now}}, events: make(chan map[string]interface{}, 256), stopSampler: make(chan struct{}), samplerDone: make(chan struct{}), stopWriter: make(chan struct{}), writerDone: make(chan struct{})}
 	go t.write(writer)
-	t.emit(map[string]interface{}{"event": "push_start", "image": image, "destination": destination, "sample_interval_ms": milliseconds(interval), "recent_window_ms": milliseconds(uploadTraceWindow)})
+	t.emit(map[string]interface{}{"event": "push_start", "image": image, "destination": destination, "registry_http2": registry.HTTP2Enabled(), "sample_interval_ms": milliseconds(interval), "recent_window_ms": milliseconds(uploadTraceWindow)})
 	go func() {
 		defer close(t.samplerDone)
 		ticker := time.NewTicker(interval)

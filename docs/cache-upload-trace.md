@@ -16,6 +16,13 @@ non-terminal stderr, automatic progress detection also permits tracing.
 `--progress=tty --trace-upload` is rejected. Ordinary pushes do not create
 the diagnostic sampler, recorder, or HTTP tracing hooks.
 
+HTTP/2 can sometimes cause slow or failing image pushes. To compare with HTTP/1.1,
+add `--registry-http2=false` to the same command. The `push_start` record includes
+`registry_http2`, the requested permission to negotiate HTTP/2; individual request
+records report the actual `http_protocol` after a response is received. A value
+of `true` does not override `GODEBUG=http2client=0`. See
+[image push troubleshooting](image-cache.md#slow-or-unreliable-image-pushes).
+
 ## Reading the output
 
 Diagnostics are JSON lines on stderr, mixed with ordinary progress logs. Each
