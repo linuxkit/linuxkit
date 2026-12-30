@@ -1,5 +1,6 @@
 """Offline architecture/hash checks, included in make -C kernel test."""
 
+import json
 import os
 from pathlib import Path
 import shlex
@@ -113,7 +114,7 @@ class MakefileTests(unittest.TestCase):
                     config_arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
                     self.assertIn("linuxkit/" + target + ":" + config_arch, output)
 
-    def test_compiler_selection_changes_hash_and_builder_alias(self):
+    def test_compiler_selection_changes_hash_but_alias_follows_published_kernel(self):
         before = self.commands("build", "DIRTY=")
         compiler = self.kernel / "common/build-args-compiler"
         compiler.write_text("GCC_IMAGE=linuxkit/gcc:alternate-toolchain\n")
@@ -121,7 +122,55 @@ class MakefileTests(unittest.TestCase):
         self.assertTrue(all(old[old.index("--hash") + 1] != new[new.index("--hash") + 1]
                             for old, new in zip(before, after)))
         alias = self.make("tagbuilder-" + self.version, "DIRTY=").stdout
-        self.assertIn("linuxkit pkg remote-tag linuxkit/gcc:alternate-toolchain ", alias)
+        self.assertIn("linuxkit pkg remote-tag --from-label "
+                      "org.mobyproject.linuxkit.kernel.buildimage "
+                      f"linuxkit/kernel:{self.version} linuxkit/kernel:{self.version}-builder", alias)
+        self.assertNotIn("alternate-toolchain", alias)
+        self.assertNotIn("linuxkit pkg build", alias)
+
+    def test_parallel_publication_tags_builder_after_pushing_kernel(self):
+        binary = self.root / "bin"
+        binary.mkdir()
+        log = self.root / "publish.jsonl"
+        marker = self.root / "kernel-published"
+        cli = binary / "linuxkit"
+        cli.write_text('''#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+if args[:2] == ["pkg", "show-tag"]:
+    def option(name, default=""):
+        return args[args.index(name)+1] if name in args else default
+    image = next(line.split(":", 1)[1].strip() for line in
+                 Path(option("--build-yml")).read_text().splitlines()
+                 if line.startswith("image:"))
+    print("linuxkit/" + image + ":" + option("--tag").replace("{{.Hash}}", option("--hash")))
+    sys.exit(0)
+if args[:2] == ["cache", "push"]:
+    time.sleep(0.05)
+    if "--remote-name" in args and args[-1] == os.environ["MAKE_TEST_KERNEL"]:
+        Path(os.environ["MAKE_TEST_MARKER"]).touch()
+elif args[:2] == ["pkg", "remote-tag"]:
+    if not Path(os.environ["MAKE_TEST_MARKER"]).exists():
+        sys.exit("builder alias attempted before kernel publication")
+elif args[:2] != ["pkg", "build"]:
+    sys.exit("unexpected command: " + repr(args))
+with Path(os.environ["MAKE_TEST_LOG"]).open("a") as stream:
+    stream.write(json.dumps(args) + "\\n")
+''')
+        cli.chmod(0o755)
+        env = dict(self.env, PATH=str(binary) + os.pathsep + self.env["PATH"],
+                   MAKE_TEST_LOG=str(log), MAKE_TEST_MARKER=str(marker),
+                   MAKE_TEST_KERNEL="linuxkit/kernel:" + self.version)
+        result = subprocess.run(["make", "--no-print-directory", "-j4", "push-" + self.version],
+                                cwd=self.kernel, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual(commands[-1], ["pkg", "remote-tag", "--from-label",
+                                       "org.mobyproject.linuxkit.kernel.buildimage",
+                                       "linuxkit/kernel:" + self.version,
+                                       "linuxkit/kernel:" + self.version + "-builder"])
+        self.assertEqual(sum(cmd[:2] == ["cache", "push"] for cmd in commands), 8)
 
     def test_platform_selection_preserves_hashes_and_tags(self):
         def identities(options):

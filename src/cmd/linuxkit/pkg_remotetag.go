@@ -14,7 +14,7 @@ import (
 )
 
 func pkgRemoteTagCmd() *cobra.Command {
-	var release string
+	var release, fromLabel string
 	cmd := &cobra.Command{
 		Use:   "remote-tag",
 		Short: "tag a package in a remote registry with another tag",
@@ -24,6 +24,10 @@ func pkgRemoteTagCmd() *cobra.Command {
 
 		If the "to" and "from" repositories are the same, then it is a simple tag operation.
 		If they are not, then the "from" image is pulled and pushed to the "to" repository.
+
+		With --from-label, the first argument identifies an image whose label contains
+		the actual source image reference. All platform images must agree on that label.
+		Only manifests and configuration are read to resolve the label, not layers.
 `,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -45,6 +49,21 @@ func pkgRemoteTagCmd() *cobra.Command {
 			fromDesc, err := registry.GetRemote().Get(fromRef, remoteOptions...)
 			if err != nil {
 				return fmt.Errorf("error getting manifest for from image %s: %v", fromFullname, err)
+			}
+			if fromLabel != "" {
+				labelSource, err := registry.ImageLabel(fromDesc, fromLabel)
+				if err != nil {
+					return fmt.Errorf("resolving source label on %s: %w", fromFullname, err)
+				}
+				fromFullname = util.ReferenceExpand(labelSource, util.ReferenceWithTag())
+				fromRef, err = namepkg.ParseReference(fromFullname)
+				if err != nil {
+					return fmt.Errorf("invalid source reference in label %q: %w", fromLabel, err)
+				}
+				fromDesc, err = registry.GetRemote().Get(fromRef, remoteOptions...)
+				if err != nil {
+					return fmt.Errorf("getting labeled source %s: %w", fromFullname, err)
+				}
 			}
 			toDesc, err := registry.GetRemote().Get(toRef, remoteOptions...)
 			if err == nil {
@@ -75,6 +94,7 @@ func pkgRemoteTagCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&release, "release", "", "Release the given version")
+	cmd.Flags().StringVar(&fromLabel, "from-label", "", "Read the actual source image reference from this label on every platform of the first image; fail if missing or inconsistent")
 
 	return cmd
 }

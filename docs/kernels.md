@@ -158,6 +158,27 @@ recipes reference `linuxkit/gcc`. Use the reference recorded with your kernel.
 `/kernel-toolchain` additionally records how that kernel was compiled; it is
 provenance information, rather than another environment required for modules.
 
+Publication resolves the `-builder` alias from the builder label on the published
+version tag, after the kernel pushes finish. It does not use the compiler setting
+from the current checkout: reusing an older kernel must retain its original SDK.
+Every platform image must have the same nonempty builder label, otherwise alias
+publication fails. Only manifests and configuration are read; kernel layers are
+not downloaded for this operation.
+
+To repair a builder alias without rebuilding or pushing a kernel, use the updated
+CLI and a clean checkout:
+
+```sh
+make -C kernel tagbuilder-6.6.71
+```
+
+The underlying metadata-based operation can also be run directly:
+
+```sh
+linuxkit pkg remote-tag --from-label org.mobyproject.linuxkit.kernel.buildimage \
+  linuxkit/kernel:6.6.71 linuxkit/kernel:6.6.71-builder
+```
+
 For example, in the case of `5.10.104`, the label and `/kernel-builder` file show `linuxkit/alpine:2be490394653b7967c250e86fd42cef88de428ba`,
 so you can use either `linuxkit/alpine:2be490394653b7967c250e86fd42cef88de428ba` or
 `linuxkit/kernel:5.10.104-builder` to build the modules.

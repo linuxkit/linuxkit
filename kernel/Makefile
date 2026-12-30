@@ -167,16 +167,15 @@ builddebugkernel-%: buildkerneldeps-%
 	$(eval SERIES_HASH=$(call series_hash,$(KERNEL_SERIES)))
 	$(BUILD_COMMAND) $(FORCE) $(BUILD_PLATFORM_ARGS) $(call debug_build_args,$(KERNEL_SERIES)) --hash $(SERIES_HASH) --tag "$*-dbg-{{.Hash}}"
 
-push-%: notdirty build-% pushkernel-% tagbuilder-% pushtools-%;
+push-%: notdirty build-% pushkernel-% pushtools-%
+	$(MAKE) tagbuilder-$*
 
-# tagbuilder-% tags the builder image with the kernel version and `-builder` and pushes it
-# checks if it already matches on the registry before pushing
-# because the build may have been on a remote builder, or we may not have had to do a local build,
-# resolve the module-builder SDK remotely; it need not be in the local Docker
-# image store or LinuxKit cache. The kernel label and file use this same reference.
+# Resolve the builder from the published version tag, not today's compiler.
+# Reused older kernels retain their original SDK. Run after kernel publication,
+# including with make -j; the standalone target needs no local image or build.
 tagbuilder-%: notdirty
 	$(eval BUILDER_IMAGE=$(call baseimage,$*)-builder)
-	linuxkit pkg remote-tag $(COMPILER_IMAGE) $(BUILDER_IMAGE)
+	linuxkit pkg remote-tag --from-label org.mobyproject.linuxkit.kernel.buildimage $(call baseimage,$*) $(BUILDER_IMAGE)
 
 pushkernel-%: pushplainkernel-% pushdebugkernel-%;
 
