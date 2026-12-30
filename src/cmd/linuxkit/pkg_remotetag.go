@@ -63,7 +63,12 @@ func pkgRemoteTagCmd() *cobra.Command {
 				finalErr = registry.GetRemote().Tag(toTag, fromDesc, remoteOptions...)
 			} else {
 				// different, so need to copy
-				finalErr = crane.Copy(fromFullname, toFullname)
+				transport, err := registry.NewTransport()
+				if err != nil {
+					return err
+				}
+				defer transport.CloseIdleConnections()
+				finalErr = crane.Copy(fromFullname, toFullname, crane.WithTransport(transport), crane.WithContext(cmd.Context()))
 			}
 
 			return finalErr

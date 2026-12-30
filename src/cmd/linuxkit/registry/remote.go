@@ -1,10 +1,7 @@
 package registry
 
 import (
-	"crypto/tls"
-	"crypto/x509"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -15,19 +12,12 @@ import (
 // proxy is a map of registry names to proxy URLs.
 var proxy = make(map[string]string)
 
-// certs is a slice of certificates to be used for secure connections.
-var certs = make([][]byte, 0)
-
 func SetProxy(registry, url string) {
 	if url == "" {
 		delete(proxy, registry)
 	} else {
 		proxy[registry] = url
 	}
-}
-
-func AddCert(cert []byte) {
-	certs = append(certs, cert)
 }
 
 // Remote implements the functions of
@@ -220,33 +210,16 @@ func (r *Remote) Delete(ref name.Reference, options ...remote.Option) error {
 }
 
 func (r *Remote) rewriteTLSTransport(options []remote.Option) ([]remote.Option, error) {
-	// If there are no certs, return the options as is
-	if len(certs) == 0 {
-		return options, nil
+	baseTransport, err := defaultTransport()
+	if err != nil {
+		return nil, err
 	}
-
-	caCertPool, err := x509.SystemCertPool()
-	if err != nil || caCertPool == nil {
-		caCertPool = x509.NewCertPool()
-	}
-	for _, caCert := range certs {
-		if !caCertPool.AppendCertsFromPEM(caCert) {
-			return nil, fmt.Errorf("failed to append CA certificate")
-		}
-	}
-
-	baseTransport := remote.DefaultTransport.(*http.Transport).Clone()
-	if baseTransport.TLSClientConfig == nil {
-		baseTransport.TLSClientConfig = &tls.Config{}
-	}
-	baseTransport.TLSClientConfig.RootCAs = caCertPool
-
-	// Add the certificates to the options
+	// Defaults come first so an explicitly supplied transport (including the
+	// cache uploader's tracing wrapper) is preserved. Production callers that
+	// wrap a transport use NewTransport to include the same protocol and CAs.
 	newOptions := make([]remote.Option, 0, len(options)+1)
+	newOptions = append(newOptions, remote.WithTransport(baseTransport))
 	newOptions = append(newOptions, options...)
-	newOptions = append(newOptions, remote.WithTransport(
-		baseTransport,
-	))
 
 	return newOptions, nil
 }

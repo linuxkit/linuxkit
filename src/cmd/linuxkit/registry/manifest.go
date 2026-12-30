@@ -100,7 +100,7 @@ func PushManifest(img string, options ...remote.Option) (hash string, length int
 		return dig.String(), size, nil
 	}
 	log.Debugf("pushing manifest list for %s -> %#v", img, index)
-	err = remote.WriteIndex(baseRef, index, options...)
+	err = GetRemote().WriteIndex(baseRef, index, options...)
 	if err != nil {
 		return hash, length, fmt.Errorf("writing index: %w", err)
 	}

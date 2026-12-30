@@ -73,7 +73,10 @@ func (p *Provider) PushWithOptions(ctx context.Context, name, remoteName string,
 			}
 		}()
 	}
-	baseTransport := remote.DefaultTransport.(*http.Transport).Clone()
+	baseTransport, err := registry.NewTransport()
+	if err != nil {
+		return fmt.Errorf("configuring registry transport: %w", err)
+	}
 	defer baseTransport.CloseIdleConnections()
 	options = append(options, remote.WithAuthFromKeychain(authn.DefaultKeychain),
 		remote.WithContext(ctx), remote.WithTransport(pushTransport{RoundTripper: baseTransport, observer: observer}))
