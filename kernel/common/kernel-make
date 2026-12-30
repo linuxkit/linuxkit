@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+# shellcheck source=kernel-target.sh
+. /usr/local/lib/kernel-target.sh
+exec gcc-toolchain "$TARGETARCH" make ARCH="$KERNEL_ARCH" "$@"

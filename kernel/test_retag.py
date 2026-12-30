@@ -44,6 +44,7 @@ class RetagTests(unittest.TestCase):
         self.kernel.mkdir()
         files = ["Makefile", "retag.py", "common/Dockerfile",
                  "common/build-kernel.yml", "common/build-bcc.yml", "common/build-perf.yml",
+                 "common/build-args-compiler",
                  "6.6.x/build-args", "6.12.x/build-args", "6.18.x/build-args"]
         for name in files:
             target = self.kernel / name

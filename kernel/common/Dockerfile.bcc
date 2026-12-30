@@ -1,82 +1,42 @@
+# syntax=docker/dockerfile:1
 ARG BUILD_IMAGE
 ARG KERNEL_VERSION
 ARG PKG_HASH
 
-FROM linuxkit/kernel:${KERNEL_VERSION}-${PKG_HASH} as ksrc
+FROM ${BUILD_IMAGE} AS target-packages
+FROM --platform=$BUILDPLATFORM ${BUILD_IMAGE} AS runtime-root
+ARG TARGETARCH
+COPY common/kernel-target.sh /usr/local/lib/kernel-target.sh
+COPY common/install-target-packages.sh /usr/local/bin/
+COPY --from=target-packages /mirror /out/mirror
+COPY --from=target-packages /etc/apk/keys /out/etc/apk/keys
+RUN install-target-packages.sh /out bcc bcc-dev bcc-tools busybox python3 py3-pip zlib
+# Match the existing optional Lua packages, but don't hide other package errors.
+RUN set -eu; for package in luajit bcc-lua; do \
+        . /usr/local/lib/kernel-target.sh; \
+        available=$(apk --arch "$ALPINE_ARCH" --repositories-file /out/etc/apk/repositories \
+            --no-cache search -x "$package"); \
+        if [ -n "$available" ]; then \
+            install-target-packages.sh /out "$package"; \
+        fi; \
+    done
+RUN rm -rf /out/mirror /out/var/cache/apk && \
+    cp /etc/apk/repositories /out/etc/apk/repositories
 
-FROM ${BUILD_IMAGE} AS build
-RUN apk update && apk upgrade -a && \
-  apk add --no-cache \
-  argp-standalone \
-  autoconf \
-  automake \
-  bison \
-  build-base \
-  clang \
-  clang-dev \
-  clang-static \
-  cmake \
-  curl \
-  elfutils-dev \
-  flex-dev \
-  gettext-dev \
-  git \
-  iperf3 \
-  libedit-dev \
-  libtool \
-  libxml2 \
-  llvm19 \
-  llvm19-dev \
-  llvm19-static \
-  llvm19-gtest \
-  m4 \
-  musl-fts-dev \
-  python3 \
-  py3-pip \
-  xz \
-  zip \
-  zlib-dev \
-  && true
+# A single target busybox process creates its applet links. Python bytecode and
+# package-trigger caches are optional; don't run compilers in the target root.
+FROM ${BUILD_IMAGE} AS finalize-runtime
+COPY --from=runtime-root /out /out
+RUN chroot /out /bin/busybox --install -s
 
-WORKDIR /build
-
-COPY --from=ksrc /kernel-headers.tar /build
-COPY --from=ksrc /kernel-dev.tar /build
-COPY --from=ksrc /kernel.tar /build
-RUN tar xf /build/kernel-headers.tar && \
-    tar xf /build/kernel-dev.tar && \
-    tar xf /build/kernel.tar
-
-RUN mkdir -p /out/usr/ && \
-    cp -a /build/usr/src /out/usr/ && \
-    cp -a /build/usr/include /out/usr
-RUN mkdir -p /out/usr/lib && \
-    cp -a /usr/lib/libelf* /out/usr/lib/ && \
-    cp -a /usr/lib/libstdc* /out/usr/lib/ && \
-    cp -a /usr/lib/libintl* /out/usr/lib/
-
-RUN PYTHONPATH=$(python3 -c "import sysconfig; print(sysconfig.get_path('stdlib'))") && mkdir -p /out${PYTHONPATH} && \
-    cp -a ${PYTHONPATH}/site-packages /out/${PYTHONPATH}
-FROM ${BUILD_IMAGE} as mirror
-RUN mkdir -p /out/etc/apk && cp -r /etc/apk/* /out/etc/apk/
-RUN apk update && apk upgrade -a && \
-  apk add --no-cache --initdb -p /out \
-  bcc \
-  bcc-dev \
-  bcc-tools \
-  busybox \
-  python3 \
-  zlib \
-  && true
-
-# lua/luajit is not available on all platforms, but we do not consider it blocking
-RUN apk add --no-cache -p /out luajit || true
-RUN apk add --no-cache -p /out bcc-lua || true
+FROM linuxkit/kernel:${KERNEL_VERSION}-${PKG_HASH} AS ksrc
+FROM --platform=$BUILDPLATFORM ${BUILD_IMAGE} AS headers
+COPY --from=ksrc /kernel-headers.tar /kernel-dev.tar /
+RUN mkdir -p /out && tar -C /out -xf /kernel-headers.tar && tar -C /out -xf /kernel-dev.tar
 
 FROM scratch
 ENTRYPOINT []
 CMD []
 WORKDIR /
-ENV LD_LIBRARY_PATH=${LD_LIBRARY_PATH}
-COPY --from=mirror /out /
-COPY --from=build /out /
+COPY --from=finalize-runtime /out /
+COPY --from=headers /out/usr /usr

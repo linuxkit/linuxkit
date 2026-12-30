@@ -113,6 +113,16 @@ class MakefileTests(unittest.TestCase):
                     config_arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
                     self.assertIn("linuxkit/" + target + ":" + config_arch, output)
 
+    def test_compiler_selection_changes_hash_and_builder_alias(self):
+        before = self.commands("build", "DIRTY=")
+        compiler = self.kernel / "common/build-args-compiler"
+        compiler.write_text("GCC_IMAGE=linuxkit/gcc:alternate-toolchain\n")
+        after = self.commands("build", "DIRTY=")
+        self.assertTrue(all(old[old.index("--hash") + 1] != new[new.index("--hash") + 1]
+                            for old, new in zip(before, after)))
+        alias = self.make("tagbuilder-" + self.version, "DIRTY=").stdout
+        self.assertIn("linuxkit pkg remote-tag linuxkit/gcc:alternate-toolchain ", alias)
+
     def test_platform_selection_preserves_hashes_and_tags(self):
         def identities(options):
             return [(cmd[cmd.index("--hash") + 1], cmd[cmd.index("--tag") + 1])

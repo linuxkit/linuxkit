@@ -16,7 +16,6 @@ RM = rm -f
 # Name and Org on Hub
 ORG?=linuxkit
 IMAGE?=kernel
-IMAGE_BUILDER=linuxkit/alpine:35b33c6b03c40e51046c3b053dd131a68a26c37a
 
 # You can specify an extra options for the Makefile. This will:
 # - append a config$(EXTRA) to the kernel config for your kernel/arch
@@ -32,13 +31,18 @@ DIRTY:=$(shell git update-index -q --refresh && git diff-index --quiet HEAD -- $
 # These are combined with series-specific folders to compute per-series hashes
 COMMON_DIR=common
 
+# Compiler selection is a build-arg file: pkg build has no inline --build-arg.
+COMPILER_ARGS?=$(COMMON_DIR)/build-args-compiler
+COMPILER_IMAGE=$(shell sed -n 's/^GCC_IMAGE=//p' "$(COMPILER_ARGS)" | tail -n 1)
+COMPILER_HASH=$(shell git hash-object -- "$(COMPILER_ARGS)")
+
 # Define artifact-affecting command/arguments once for hashing and execution.
 # Platform, force, and generated tags stay outside the hash: architectures share
 # a series tag, and operational flags must not invalidate it.
 BUILD_COMMAND=linuxkit pkg build .
-kernel_build_args=--build-yml ./$(COMMON_DIR)/build-kernel.yml --build-arg-file $(1)/build-args
+kernel_build_args=--build-yml ./$(COMMON_DIR)/build-kernel.yml --build-arg-file $(1)/build-args --build-arg-file "$(COMPILER_ARGS)"
 debug_build_args=$(call kernel_build_args,$(1)) --build-arg-file $(COMMON_DIR)/build-args-debug
-tool_build_args=--build-yml ./$(COMMON_DIR)/build-$(1).yml --build-arg-file $(2)/build-args
+tool_build_args=--build-yml ./$(COMMON_DIR)/build-$(1).yml --build-arg-file $(2)/build-args --build-arg-file "$(COMPILER_ARGS)"
 
 # Hash committed common files, excluding the orchestration Makefile.
 SHARED_HASH:=$(shell git ls-tree -r --full-tree $(HASH_COMMIT) -- $(CURDIR)/$(COMMON_DIR) 2>/dev/null | git hash-object --stdin)
@@ -46,7 +50,7 @@ SHARED_HASH:=$(shell git ls-tree -r --full-tree $(HASH_COMMIT) -- $(CURDIR)/$(CO
 # All variants retain one hash per series. Include their expanded recipes so a
 # build command/argument change invalidates the hash without hashing Makefile.
 # Usage: $(call series_hash,6.12.x)
-series_hash=$(shell (printf '%s\n' '$(SHARED_HASH)' '$(strip $(BUILD_COMMAND))' '$(strip $(call kernel_build_args,$(1)))' '$(strip $(call debug_build_args,$(1)))' $(foreach tool,$(TOOLS),'$(strip $(call tool_build_args,$(tool),$(1)))'); git ls-tree --full-tree $(HASH_COMMIT) -- $(CURDIR)/$(1) 2>/dev/null) | git hash-object --stdin)$(DIRTY)
+series_hash=$(shell (printf '%s\n' '$(SHARED_HASH)' '$(COMPILER_HASH)' '$(strip $(BUILD_COMMAND))' '$(strip $(call kernel_build_args,$(1)))' '$(strip $(call debug_build_args,$(1)))' $(foreach tool,$(TOOLS),'$(strip $(call tool_build_args,$(tool),$(1)))'); git ls-tree --full-tree $(HASH_COMMIT) -- $(CURDIR)/$(1) 2>/dev/null) | git hash-object --stdin)$(DIRTY)
 
 REPO_ROOT:=$(shell git rev-parse --show-toplevel)
 
@@ -124,7 +128,7 @@ KERNEL_VERSIONS=$(call uniq,$(foreach l,$(KERNELS),$(word 1,$(subst -, ,$(l)))))
 
 # Offline orchestration checks; no Docker daemon or kernel compilation needed.
 test:
-	python3 -m unittest -v test_makefile.py test_retag.py
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_makefile.py test_retag.py test_cross_build.py
 
 list:
 	@echo "Arch: $(if $(strip $(ARCH)),$(call kernel_arch,$(ARCH)),all supported)"
@@ -168,10 +172,11 @@ push-%: notdirty build-% pushkernel-% tagbuilder-% pushtools-%;
 # tagbuilder-% tags the builder image with the kernel version and `-builder` and pushes it
 # checks if it already matches on the registry before pushing
 # because the build may have been on a remote builder, or we may not have had to do a local build,
-# we cannot assume that IMAGE_BUILDER is available locally, whether in docker image cache or limuxkit cache
+# resolve the module-builder SDK remotely; it need not be in the local Docker
+# image store or LinuxKit cache. The kernel label and file use this same reference.
 tagbuilder-%: notdirty
 	$(eval BUILDER_IMAGE=$(call baseimage,$*)-builder)
-	linuxkit pkg remote-tag $(IMAGE_BUILDER) $(BUILDER_IMAGE)
+	linuxkit pkg remote-tag $(COMPILER_IMAGE) $(BUILDER_IMAGE)
 
 pushkernel-%: pushplainkernel-% pushdebugkernel-%;
 
@@ -259,7 +264,7 @@ endif
 kconfig:
 	docker build --no-cache -f $(COMMON_DIR)/Dockerfile.kconfig \
 		--build-arg KERNEL_VERSIONS="$(KERNEL_VERSIONS)" \
-		--build-arg BUILD_IMAGE=$(IMAGE_BUILDER) \
+		--build-arg BUILD_IMAGE=$(COMPILER_IMAGE) \
 		--platform $(CONFIG_PLATFORM) \
 		-t linuxkit/kconfig:$(CONFIG_ARCH)${KCONFIG_TAG_EXTENSION} .
 
@@ -269,7 +274,7 @@ ifeq (${KCONFIG_TAG},)
 		--platform $(CONFIG_PLATFORM) \
 		--output . \
 		--build-arg KERNEL_VERSIONS="$(KERNEL_VERSIONS)" \
-		--build-arg BUILD_IMAGE=$(IMAGE_BUILDER) \
+		--build-arg BUILD_IMAGE=$(COMPILER_IMAGE) \
 		-t linuxkit/kconfigx:$(CONFIG_ARCH)  .
 	cp linux_arm64/config-${KERNEL_VERSIONS}-arm64 config-${KERNEL_SERIES}-aarch64
 	cp linux_amd64/config-${KERNEL_VERSIONS}-amd64 config-${KERNEL_SERIES}-x86_64
@@ -279,6 +284,6 @@ else
 		--platform $(CONFIG_PLATFORM) --push \
 		--output . \
 		--build-arg KERNEL_VERSIONS="$(KERNEL_VERSIONS)" \
-		--build-arg BUILD_IMAGE=$(IMAGE_BUILDER) \
+		--build-arg BUILD_IMAGE=$(COMPILER_IMAGE) \
 		-t linuxkit/kconfigx:$(CONFIG_ARCH)${KCONFIG_TAG_EXTENSION}  .
 endif

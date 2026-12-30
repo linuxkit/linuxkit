@@ -1,0 +1,5 @@
+#!/bin/sh
+# python3-config is a shell script, so run it with the HOST shell. Its prefix is
+# resolved from /target/usr/bin, giving flags for target headers and libraries.
+set -eu
+exec sh /target/usr/bin/python3-config "$@"
