@@ -4,8 +4,8 @@
 package main
 
 /*
-#cgo darwin CFLAGS: -mmacosx-version-min=12 -x objective-c -fno-objc-arc
-#cgo darwin LDFLAGS: -mmacosx-version-min=12 -framework AVFoundation -framework Foundation
+#cgo darwin CFLAGS: -x objective-c -fno-objc-arc
+#cgo darwin LDFLAGS: -framework AVFoundation -framework Foundation
 #include "microphone_permission_darwin.h"
 */
 import "C"

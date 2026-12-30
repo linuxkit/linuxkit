@@ -40,6 +40,10 @@ jobs:
     name: Build macOS target
     if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-latest
+    env:
+      # Sequoia (September 2024): review this floor for each release, aiming
+      # for macOS versions released roughly two to three years earlier.
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
     steps:
 
     - name: Check out code
@@ -61,6 +65,11 @@ jobs:
         make build-targets-macos
       env:
         GOPATH: ${{runner.workspace}}
+
+    - name: Verify macOS deployment targets
+      run: |
+        python3 scripts/check-macos-binary.py --arch arm64 --minimum "$MACOSX_DEPLOYMENT_TARGET" bin/linuxkit-darwin-arm64
+        python3 scripts/check-macos-binary.py --arch amd64 --minimum "$MACOSX_DEPLOYMENT_TARGET" bin/linuxkit-darwin-amd64
 
     - uses: actions/upload-artifact@v4
       with:

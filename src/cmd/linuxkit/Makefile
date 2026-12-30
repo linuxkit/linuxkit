@@ -83,9 +83,21 @@ endif
 # without CGO attempt to use virtualization framework will ends with error
 ifeq ($(GOOS), darwin)
 	CGO_ENABLED=1
-	MACOSX_DEPLOYMENT_TARGET?=12.0
-	export MACOSX_DEPLOYMENT_TARGET
-	LOCAL_LDFLAGS += -linkmode=external -extldflags \"-sectcreate __TEXT __info_plist linuxkit.Info.plist\"
+# Native dependencies repeat library requests such as -lobjc. Require a linker
+# supporting this targeted warning suppression (Xcode 15 or later).
+	MACOS_EXTLDFLAGS = -sectcreate __TEXT __info_plist linuxkit.Info.plist -Wl,-no_warn_duplicate_libraries
+# Local builds use the toolchain defaults. An explicit deployment target (as
+# supplied by release CI) must also appear in cgo flags so Go's build cache
+# distinguishes objects built for different minimum macOS versions.
+ifneq ($(strip $(MACOSX_DEPLOYMENT_TARGET)),)
+	MACOS_MIN_FLAG = -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET)
+	override CGO_CFLAGS := $(if $(strip $(CGO_CFLAGS)),$(CGO_CFLAGS),-O2 -g) $(MACOS_MIN_FLAG)
+	override CGO_CXXFLAGS := $(if $(strip $(CGO_CXXFLAGS)),$(CGO_CXXFLAGS),-O2 -g) $(MACOS_MIN_FLAG)
+	override CGO_LDFLAGS := $(if $(strip $(CGO_LDFLAGS)),$(CGO_LDFLAGS),-O2 -g) $(MACOS_MIN_FLAG)
+	export MACOSX_DEPLOYMENT_TARGET CGO_CFLAGS CGO_CXXFLAGS CGO_LDFLAGS
+	MACOS_EXTLDFLAGS += $(MACOS_MIN_FLAG)
+endif
+	LOCAL_LDFLAGS += -linkmode=external -extldflags \"$(MACOS_EXTLDFLAGS)\"
 endif
 
 ifeq ($(PIE), 1)
