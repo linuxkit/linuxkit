@@ -1,7 +1,16 @@
 name: LinuxKit CI
 on: [push, pull_request]
 
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: linuxkit-ci-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main') }}
+
 env:
+  PYTHONDONTWRITEBYTECODE: "1"
   TOTAL_SHARDS: 12   # change here once
 
 jobs:
@@ -63,9 +72,9 @@ jobs:
       id: go
 
     - name: Set path
-      run: echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
+      run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       env:
-         GOPATH: ${{runner.workspace}}
+         GOPATH: ${{ runner.temp }}/go
 
     - name: golangci-lint CLI
       uses: golangci/golangci-lint-action@v7
@@ -78,10 +87,10 @@ jobs:
         cd src/cmd/linuxkit && go vet ./...
     - name: Build
       run: |
-        make GOARCH=${{matrix.target.arch}} GOOS=${{matrix.target.os}} LOCAL_TARGET=$(pwd)/bin/linuxkit-${{matrix.target.suffix}} local-build
+        make GOARCH=${{matrix.target.arch}} GOOS=${{matrix.target.os}} LOCAL_TARGET="$(pwd)/bin/linuxkit-${{matrix.target.suffix}}" local-build
         file bin/linuxkit-${{matrix.target.suffix}}
       env:
-        GOPATH: ${{runner.workspace}}
+        GOPATH: ${{ runner.temp }}/go
 
     - name: Checksum
       run: |
@@ -94,7 +103,7 @@ jobs:
     - name: Test
       run: make local-test
       env:
-        GOPATH: ${{runner.workspace}}
+        GOPATH: ${{ runner.temp }}/go
 
     - name: Upload binary
       uses: actions/upload-artifact@v4
@@ -104,6 +113,7 @@ jobs:
           bin/linuxkit-${{matrix.target.suffix}}
           bin/linuxkit-${{matrix.target.suffix}}.SHA256SUM
         if-no-files-found: error
+        overwrite: true
 
   build_packages:
     name: Build Packages
@@ -126,7 +136,7 @@ jobs:
     - name: Symlink Linuxkit
       run: |
         chmod ugo+x bin/linuxkit-amd64-linux
-        sudo ln -s $(pwd)/bin/linuxkit-amd64-linux /usr/local/bin/linuxkit
+        sudo ln -s "$(pwd)/bin/linuxkit-amd64-linux" /usr/local/bin/linuxkit
         /usr/local/bin/linuxkit version
 
     - name: Cache Packages
@@ -159,16 +169,195 @@ jobs:
         echo "checking git diff again after running make update-kernel-yamls; should be no changes"
         git diff --exit-code
 
-    - name: Build Kernels
-      # ensures that the kernel packages are in linuxkit cache when we need them for tests later
-      # kernel/Makefile explicitly selects amd64, arm64, and riscv64
-      run: |
-        make OPTIONS="-v 2" -C kernel build
-
     - name: list cache contents
       run: |
         linuxkit cache ls
-  
+
+  kernel_plan:
+    name: Plan Kernel Builds
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      has_builds: ${{ steps.plan.outputs.has_builds }}
+      has_kernel_builds: ${{ steps.plan.outputs.has_kernel_builds }}
+      has_tool_builds: ${{ steps.plan.outputs.has_tool_builds }}
+      kernel_matrix: ${{ steps.plan.outputs.kernel_matrix }}
+      tool_matrix: ${{ steps.plan.outputs.tool_matrix }}
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/kernel-ci-tools
+    - name: Plan missing outputs
+      id: plan
+      run: python3 kernel/ci.py plan --output "$RUNNER_TEMP/kernel-plan"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: kernel-plan
+        path: ${{ runner.temp }}/kernel-plan
+        if-no-files-found: error
+        overwrite: true
+        retention-days: 7
+
+  kernel_transport_tests:
+    name: Kernel Artifact Transport Tests
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/kernel-ci-tools
+    - name: Check OCI assembly and unpublished BuildKit inputs
+      run: python3 kernel/test_ci_integration.py
+
+  kernel_build_approval:
+    name: Approve Missing Kernel Builds
+    needs: [kernel_plan, kernel_transport_tests, kernel_build_tests]
+    if: needs.kernel_plan.outputs.has_builds == 'true'
+    environment: kernel-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - run: echo 'The missing-build plan for this revision has been approved.'
+
+  build_kernels:
+    # Keep the name readable when GitHub skips the job before matrix expansion.
+    name: Build Kernels
+    needs: [kernel_plan, kernel_build_approval]
+    if: needs.kernel_plan.outputs.has_kernel_builds == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.kernel_plan.outputs.kernel_matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/kernel-ci-tools
+      with:
+        arch: ${{ matrix.binary_arch }}
+    - name: Free runner disk
+      run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+    - name: Register target preparation emulators
+      run: |
+        case "$(uname -m)" in
+          x86_64) targets=arm64,riscv64 ;;
+          aarch64) targets=amd64,riscv64 ;;
+          *) exit 1 ;;
+        esac
+        docker run --privileged --rm tonistiigi/binfmt --install "$targets"
+    - uses: actions/download-artifact@v4
+      with:
+        name: kernel-plan
+        path: ${{ runner.temp }}/kernel-plan
+    - name: Build or reuse ${{ matrix.id }}
+      env:
+        OUTPUT_ID: ${{ matrix.id }}
+      run: |
+        python3 kernel/ci.py worker --plan-dir "$RUNNER_TEMP/kernel-plan" \
+          --id "$OUTPUT_ID" --cache "$RUNNER_TEMP/kernel-cache" --output "$RUNNER_TEMP/kernel-output"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: kernel-output-${{ matrix.id }}
+        path: ${{ runner.temp }}/kernel-output
+        if-no-files-found: error
+        overwrite: true
+        compression-level: 0
+        retention-days: 7
+
+  build_kernel_tools:
+    name: Build Kernel Tools
+    needs: [kernel_plan, kernel_build_approval, build_kernels]
+    if: >-
+      always() && !cancelled() &&
+      needs.kernel_plan.result == 'success' &&
+      needs.kernel_plan.outputs.has_tool_builds == 'true' &&
+      needs.kernel_build_approval.result == 'success' &&
+      (needs.build_kernels.result == 'success' || needs.build_kernels.result == 'skipped')
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.kernel_plan.outputs.tool_matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/kernel-ci-tools
+      with:
+        arch: ${{ matrix.binary_arch }}
+    - name: Free runner disk
+      run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+    - name: Register target preparation emulators
+      run: |
+        case "$(uname -m)" in
+          x86_64) targets=arm64,riscv64 ;;
+          aarch64) targets=amd64,riscv64 ;;
+          *) exit 1 ;;
+        esac
+        docker run --privileged --rm tonistiigi/binfmt --install "$targets"
+    - uses: actions/download-artifact@v4
+      with:
+        name: kernel-plan
+        path: ${{ runner.temp }}/kernel-plan
+    - uses: actions/download-artifact@v4
+      if: matrix.dependency_artifact != ''
+      with:
+        name: kernel-output-${{ matrix.dependency_artifact }}
+        path: ${{ runner.temp }}/kernel-input
+    - name: Build or reuse ${{ matrix.id }}
+      env:
+        OUTPUT_ID: ${{ matrix.id }}
+      run: |
+        python3 kernel/ci.py worker --plan-dir "$RUNNER_TEMP/kernel-plan" \
+          --id "$OUTPUT_ID" --input "$RUNNER_TEMP/kernel-input" \
+          --cache "$RUNNER_TEMP/kernel-cache" --output "$RUNNER_TEMP/kernel-output"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: kernel-output-${{ matrix.id }}
+        path: ${{ runner.temp }}/kernel-output
+        if-no-files-found: error
+        overwrite: true
+        compression-level: 0
+        retention-days: 7
+
+  kernel_candidates:
+    name: Assemble Kernel Candidates
+    needs: [kernel_plan, kernel_transport_tests, kernel_build_approval, build_kernels, build_kernel_tools]
+    if: >-
+      always() && !cancelled() &&
+      needs.kernel_plan.result == 'success' && needs.kernel_transport_tests.result == 'success' &&
+      (needs.kernel_plan.outputs.has_builds == 'false' || needs.kernel_build_approval.result == 'success') &&
+      (needs.kernel_plan.outputs.has_kernel_builds == 'false' || needs.build_kernels.result == 'success') &&
+      (needs.kernel_plan.outputs.has_tool_builds == 'false' || needs.build_kernel_tools.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/kernel-ci-tools
+    - name: Free runner disk
+      run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+    - uses: actions/download-artifact@v4
+      with:
+        name: kernel-plan
+        path: ${{ runner.temp }}/kernel-plan
+    - uses: actions/download-artifact@v4
+      if: needs.kernel_plan.outputs.has_builds == 'true'
+      with:
+        pattern: kernel-output-*
+        path: ${{ runner.temp }}/kernel-outputs
+    - name: Assemble exact candidate indexes
+      run: |
+        python3 kernel/ci.py assemble --plan-dir "$RUNNER_TEMP/kernel-plan" \
+          --inputs "$RUNNER_TEMP/kernel-outputs" --cache "$RUNNER_TEMP/kernel-cache" \
+          --output "$RUNNER_TEMP/kernel-candidates"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: kernel-candidates
+        path: ${{ runner.temp }}/kernel-candidates
+        if-no-files-found: error
+        overwrite: true
+        compression-level: 0
+        retention-days: 7
+
   gen_package_test_matrix:
     name: Generate Package Test Matrix
     needs: [ build_packages, build ]
@@ -200,7 +389,10 @@ jobs:
 
   test_packages:
     name: Packages Tests
-    needs: [ build_packages, build, gen_package_test_matrix ]
+    needs: [ build_packages, build, gen_package_test_matrix, kernel_candidates ]
+    if: >-
+      always() && !cancelled() && needs.build_packages.result == 'success' &&
+      needs.build.result == 'success' && needs.kernel_candidates.result == 'success'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -228,7 +420,7 @@ jobs:
 
     - name: Symlink RTF
       run: |
-        sudo ln -s $(pwd)/bin/rtf /usr/local/bin/rtf
+        sudo ln -s "$(pwd)/bin/rtf" /usr/local/bin/rtf
 
     - name: Download linuxkit
       uses: actions/download-artifact@v4
@@ -239,7 +431,7 @@ jobs:
     - name: Symlink Linuxkit
       run: |
         chmod ugo+x bin/linuxkit-amd64-linux
-        sudo ln -s $(pwd)/bin/linuxkit-amd64-linux /usr/local/bin/linuxkit
+        sudo ln -s "$(pwd)/bin/linuxkit-amd64-linux" /usr/local/bin/linuxkit
         /usr/local/bin/linuxkit version
 
     - name: Restore Package Cache
@@ -249,6 +441,9 @@ jobs:
         key: ${{ runner.os }}-linuxkit-${{ github.sha }}
         restore-keys: |
           ${{ runner.os }}-linuxkit-
+    - name: Use exact kernel inputs
+      uses: ./.github/actions/kernel-ci-inputs
+
     - name: list cache contents
       run: |
         linuxkit cache ls
@@ -258,7 +453,10 @@ jobs:
 
   test_kernel:
     name: Kernel Tests
-    needs: [ build_packages, build ]
+    needs: [ build_packages, build, kernel_candidates ]
+    if: >-
+      always() && !cancelled() && needs.build_packages.result == 'success' &&
+      needs.build.result == 'success' && needs.kernel_candidates.result == 'success'
     runs-on: ubuntu-latest
     steps:
     - name: Check out code
@@ -283,7 +481,7 @@ jobs:
 
     - name: Symlink RTF
       run: |
-        sudo ln -s $(pwd)/bin/rtf /usr/local/bin/rtf
+        sudo ln -s "$(pwd)/bin/rtf" /usr/local/bin/rtf
 
     - name: Download linuxkit
       uses: actions/download-artifact@v4
@@ -294,7 +492,7 @@ jobs:
     - name: Symlink Linuxkit
       run: |
         chmod ugo+x bin/linuxkit-amd64-linux
-        sudo ln -s $(pwd)/bin/linuxkit-amd64-linux /usr/local/bin/linuxkit
+        sudo ln -s "$(pwd)/bin/linuxkit-amd64-linux" /usr/local/bin/linuxkit
         /usr/local/bin/linuxkit version
 
     - name: Restore Package Cache
@@ -304,17 +502,38 @@ jobs:
         key: ${{ runner.os }}-linuxkit-${{ github.sha }}
         restore-keys: |
           ${{ runner.os }}-linuxkit-
+
+    - name: Use exact kernel inputs
+      uses: ./.github/actions/kernel-ci-inputs
+      with:
+        variants: kernel,debug
 
     - name: list cache contents
       run: |
         linuxkit cache ls
       
+    - name: Test every active regular/debug kernel and SDK
+      run: |
+        python3 kernel/ci.py test-active --artifacts "$RUNNER_TEMP/kernel-candidates" \
+          --cache "$HOME/.linuxkit/cache" --output "$RUNNER_TEMP/kernel-active-tests"
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: kernel-active-test-logs
+        path: ${{ runner.temp }}/kernel-active-tests/**/*.log
+        if-no-files-found: ignore
+        overwrite: true
+        retention-days: 7
+
     - name: Run Tests
       run: make test TEST_SUITE=linuxkit.kernel
 
   test_linuxkit:
     name: LinuxKit Build Tests
-    needs: [ build_packages, build ]
+    needs: [ build_packages, build, kernel_candidates ]
+    if: >-
+      always() && !cancelled() && needs.build_packages.result == 'success' &&
+      needs.build.result == 'success' && needs.kernel_candidates.result == 'success'
     runs-on: ubuntu-latest
     steps:
     - name: Check out code
@@ -347,7 +566,7 @@ jobs:
 
     - name: Symlink RTF
       run: |
-        sudo ln -s $(pwd)/bin/rtf /usr/local/bin/rtf
+        sudo ln -s "$(pwd)/bin/rtf" /usr/local/bin/rtf
 
     - name: Download linuxkit
       uses: actions/download-artifact@v4
@@ -358,8 +577,11 @@ jobs:
     - name: Symlink Linuxkit
       run: |
         chmod ugo+x bin/linuxkit-amd64-linux
-        sudo ln -s $(pwd)/bin/linuxkit-amd64-linux /usr/local/bin/linuxkit
+        sudo ln -s "$(pwd)/bin/linuxkit-amd64-linux" /usr/local/bin/linuxkit
         /usr/local/bin/linuxkit version
+
+    - name: Use exact kernel inputs
+      uses: ./.github/actions/kernel-ci-inputs
 
     - name: list cache contents
       run: |
@@ -370,7 +592,10 @@ jobs:
 
   test_platforms:
     name: Platform Tests
-    needs: [ build_packages, build ]
+    needs: [ build_packages, build, kernel_candidates ]
+    if: >-
+      always() && !cancelled() && needs.build_packages.result == 'success' &&
+      needs.build.result == 'success' && needs.kernel_candidates.result == 'success'
     runs-on: ubuntu-latest
     steps:
     - name: Check out code
@@ -395,7 +620,7 @@ jobs:
 
     - name: Symlink RTF
       run: |
-        sudo ln -s $(pwd)/bin/rtf /usr/local/bin/rtf
+        sudo ln -s "$(pwd)/bin/rtf" /usr/local/bin/rtf
 
     - name: Download linuxkit
       uses: actions/download-artifact@v4
@@ -406,7 +631,7 @@ jobs:
     - name: Symlink Linuxkit
       run: |
         chmod ugo+x bin/linuxkit-amd64-linux
-        sudo ln -s $(pwd)/bin/linuxkit-amd64-linux /usr/local/bin/linuxkit
+        sudo ln -s "$(pwd)/bin/linuxkit-amd64-linux" /usr/local/bin/linuxkit
         /usr/local/bin/linuxkit version
 
     - name: Restore Package Cache
@@ -417,6 +642,9 @@ jobs:
         restore-keys: |
           ${{ runner.os }}-linuxkit-
 
+    - name: Use exact kernel inputs
+      uses: ./.github/actions/kernel-ci-inputs
+
     - name: list cache contents
       run: |
         linuxkit cache ls
@@ -426,7 +654,10 @@ jobs:
 
   test_security:
     name: Security Tests
-    needs: [ build_packages, build ]
+    needs: [ build_packages, build, kernel_candidates ]
+    if: >-
+      always() && !cancelled() && needs.build_packages.result == 'success' &&
+      needs.build.result == 'success' && needs.kernel_candidates.result == 'success'
     runs-on: ubuntu-latest
     steps:
     - name: Check out code
@@ -451,7 +682,7 @@ jobs:
 
     - name: Symlink RTF
       run: |
-        sudo ln -s $(pwd)/bin/rtf /usr/local/bin/rtf
+        sudo ln -s "$(pwd)/bin/rtf" /usr/local/bin/rtf
 
     - name: Download linuxkit
       uses: actions/download-artifact@v4
@@ -462,7 +693,7 @@ jobs:
     - name: Symlink Linuxkit
       run: |
         chmod ugo+x bin/linuxkit-amd64-linux
-        sudo ln -s $(pwd)/bin/linuxkit-amd64-linux /usr/local/bin/linuxkit
+        sudo ln -s "$(pwd)/bin/linuxkit-amd64-linux" /usr/local/bin/linuxkit
         /usr/local/bin/linuxkit version
 
     - name: Restore Package Cache
@@ -473,9 +704,42 @@ jobs:
         restore-keys: |
           ${{ runner.os }}-linuxkit-
 
+    - name: Use exact kernel inputs
+      uses: ./.github/actions/kernel-ci-inputs
+
     - name: list cache contents
       run: |
         linuxkit cache ls
       
     - name: Run Tests
       run: make test TEST_SUITE=linuxkit.security
+
+  kernel_ci:
+    name: Kernel CI
+    needs: [kernel_build_tests, kernel_plan, kernel_transport_tests, kernel_build_approval,
+            build_kernels, build_kernel_tools, kernel_candidates, test_kernel,
+            test_linuxkit, test_packages, test_platforms, test_security]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Require complete kernel build and test results
+      env:
+        RESULTS: ${{ toJSON(needs) }}
+      run: |
+        python3 - <<'PYTHON'
+        import json, os
+        results = json.loads(os.environ['RESULTS'])
+        required = ['kernel_build_tests', 'kernel_plan', 'kernel_transport_tests',
+                    'kernel_candidates', 'test_kernel', 'test_linuxkit',
+                    'test_packages', 'test_platforms', 'test_security']
+        failed = [name for name in required if results[name]['result'] != 'success']
+        plan = results['kernel_plan']['outputs']
+        for name, flag in [('kernel_build_approval', 'has_builds'),
+                           ('build_kernels', 'has_kernel_builds'),
+                           ('build_kernel_tools', 'has_tool_builds')]:
+            expected = 'success' if plan.get(flag) == 'true' else 'skipped'
+            if results[name]['result'] != expected:
+                failed.append(name)
+        if failed:
+            raise SystemExit('Required kernel CI results failed or are missing: ' + ', '.join(failed))
+        PYTHON

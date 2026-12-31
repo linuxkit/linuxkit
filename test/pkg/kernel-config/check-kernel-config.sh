@@ -30,6 +30,9 @@ arch="$(uname -m)"
 # Positive cases
 
 echo $UNZIPPED_CONFIG | grep -q CONFIG_BUG=y || fail "CONFIG_BUG=y"
+# The internal bdev pseudo-filesystem need not appear in /proc/filesystems.
+# Check block device support directly instead of requiring its registration.
+echo $UNZIPPED_CONFIG | grep -q CONFIG_BLOCK=y || fail "CONFIG_BLOCK=y"
 echo $UNZIPPED_CONFIG | grep -q CONFIG_DEBUG_KERNEL=y || fail "CONFIG_DEBUG_KERNEL=y"
 echo $UNZIPPED_CONFIG | grep -q CONFIG_STRICT_DEVMEM=y || fail "CONFIG_STRICT_DEVMEM=y"
 echo $UNZIPPED_CONFIG | grep -q CONFIG_SYN_COOKIES=y || fail "CONFIG_SYN_COOKIES=y"
@@ -159,7 +162,6 @@ fi
 for fs in \
 sysfs \
 tmpfs \
-bdev \
 proc \
 cgroup \
 devtmpfs \

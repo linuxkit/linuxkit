@@ -14,6 +14,7 @@ found on [github](https://github.com/linuxkit/linux).
 
 For a metadata-only view of missing builds before scheduling compilation, see
 [kernel build planning](kernel-build-planning.md).
+For CI approval, candidate testing, and publication, see [kernel CI](kernel-ci.md).
 
 ## Kernel Image Naming and Tags
 
