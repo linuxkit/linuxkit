@@ -60,6 +60,16 @@ is provided, it always will pull, independent of what is in the cache.
 The read process is smart enough to check each blob in the local cache before downloading
 it from a registry.
 
+## Transferring complete images without a registry
+
+Use `linuxkit cache export` and `import` to move complete local images between
+machines or cache directories and keep offline copies. Use `linuxkit oci inspect`
+to validate and describe OCI archives independently of the cache. Standard OCI
+archives preserve all referenced platforms and attestations by default and
+validate all content digests. Inspection
+is derived from the OCI contents. See [OCI cache archives](cache-oci.md) for usage
+and supported formats.
+
 ## Slow or unreliable image pushes
 
 HTTP/2 can sometimes make large image pushes slow or unreliable with particular

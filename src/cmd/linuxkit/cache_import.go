@@ -1,56 +1,31 @@
 package main
 
 import (
-	"io"
-	"os"
-
 	cachepkg "github.com/linuxkit/linuxkit/src/cmd/linuxkit/cache"
-	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
 
 func cacheImportCmd() *cobra.Command {
+	var replace bool
 	cmd := &cobra.Command{
-		Use:   "import",
-		Short: "import individual images to the linuxkit cache",
-		Long: `Import individual images from tar file to the linuxkit cache.
-		Can provide the file on the command-line or via stdin with filename '-'.
-
-		Example:
-		linuxkit cache import myimage.tar
-		cat myimage.tar | linuxkit cache import -
-
-		Tarfile format must be the OCI v1 file format, see https://github.com/opencontainers/image-spec/blob/main/image-layout.md
-		`,
-		Args: cobra.MinimumNArgs(1),
+		Use: "import ARCHIVE", Short: "Validate and import images from an OCI-layout tar archive",
+		Long: `Validate all referenced OCI image data before updating local cache references.
+Use '-' to read stdin. Different existing content requires --replace.
+Import replaces references; it does not combine separately built architectures.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			infile := args[0]
-
-			p, err := cachepkg.NewProvider(cacheDir)
+			archive, err := ociArchiveOpen(cmd, args[0])
 			if err != nil {
-				log.Fatalf("unable to read a local cache: %v", err)
+				return err
 			}
-
-			var reader io.ReadCloser
-			if infile == "-" {
-				reader = os.Stdin
-			} else {
-				f, err := os.Open(infile)
-				if err != nil {
-					log.Fatalf("unable to open %s: %v", infile, err)
-				}
-				defer func() { _ = f.Close() }()
-				reader = f
+			defer func() { _ = archive.Close() }()
+			provider, err := cachepkg.NewProvider(cacheDir)
+			if err != nil {
+				return err
 			}
-			defer func() { _ = reader.Close() }()
-
-			if _, err := p.ImageLoad(reader); err != nil {
-				log.Fatalf("unable to load image: %v", err)
-			}
-
-			return err
+			return provider.ImportOCI(archive, replace)
 		},
 	}
-
+	cmd.Flags().BoolVar(&replace, "replace", false, "Replace existing references with different content")
 	return cmd
 }
