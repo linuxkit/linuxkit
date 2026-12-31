@@ -116,6 +116,7 @@ func newCmd() *cobra.Command {
 
 	cmd.AddCommand(buildCmd()) // apko login
 	cmd.AddCommand(cacheCmd())
+	cmd.AddCommand(ociCmd())
 	cmd.AddCommand(metadataCmd())
 	cmd.AddCommand(pkgCmd())
 	cmd.AddCommand(pushCmd())

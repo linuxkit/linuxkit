@@ -1,109 +1,104 @@
 package main
 
 import (
+	"fmt"
 	"io"
-	"os"
 	"runtime"
-	"strings"
 
 	"github.com/containerd/containerd/v2/pkg/reference"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	cachepkg "github.com/linuxkit/linuxkit/src/cmd/linuxkit/cache"
 	"github.com/linuxkit/linuxkit/src/cmd/linuxkit/util"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
-	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
 
 func cacheExportCmd() *cobra.Command {
-	var (
-		platform   string
-		outputFile string
-		format     string
-		tagName    string
-	)
+	var platform, outputFile, format, tagName string
+	var annotationValues []string
 	cmd := &cobra.Command{
-		Use:   "export",
-		Short: "export individual images from the linuxkit cache",
-		Long:  `Export individual images from the linuxkit cache. Supports exporting into multiple formats.`,
-		Args:  cobra.MinimumNArgs(1),
+		Use:   "export IMAGE [IMAGE...]",
+		Short: "Export selected cached images as OCI layout, including all platforms by default",
+		Long: `Export explicitly named cached images without contacting a registry.
+OCI export includes every referenced platform and attestation unless --platform
+selects one runtime image. An image reference is required; this does not export
+the entire cache. Docker and filesystem formats export one image and default to
+linux/<host architecture>; --platform overrides that selection.`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			names := args
-			name := names[0]
-			fullname := util.ReferenceExpand(name)
-
-			p, err := cachepkg.NewProvider(cacheDir)
+			annotations, err := cacheArchiveAnnotations(annotationValues)
 			if err != nil {
-				log.Fatalf("unable to read a local cache: %v", err)
+				return err
 			}
-			ref, err := reference.Parse(fullname)
-			if err != nil {
-				log.Fatalf("invalid image name %s: %v", name, err)
+			if format != "oci" && format != "docker" && format != "filesystem" {
+				return fmt.Errorf("unknown export format %q", format)
 			}
-			desc, err := p.FindDescriptor(&ref)
-			if err != nil {
-				log.Fatalf("unable to find image named %s: %v", name, err)
+			if len(annotations) != 0 && format != "oci" {
+				return fmt.Errorf("--annotation requires --format oci")
 			}
-
-			plat, err := v1.ParsePlatform(platform)
-			if err != nil {
-				log.Fatalf("invalid platform %s: %v", platform, err)
-			}
-			platspec := imagespec.Platform{
-				Architecture: plat.Architecture,
-				OS:           plat.OS,
-				Variant:      plat.Variant,
-			}
-			src := p.NewSource(&ref, &platspec, desc)
-			var reader io.ReadCloser
-			switch format {
-			case "docker":
-				fullTagName := fullname
-				if tagName != "" {
-					fullTagName = util.ReferenceExpand(tagName)
+			var selected *v1.Platform
+			if cmd.Flags().Changed("platform") {
+				var err error
+				selected, err = v1.ParsePlatform(platform)
+				if err != nil || selected.OS == "" || selected.Architecture == "" {
+					return fmt.Errorf("--platform must specify OS/architecture, optionally /variant: %q", platform)
 				}
-				reader, err = src.V1TarReader(fullTagName)
-			case "oci":
-				fullTagName := fullname
-				if tagName != "" {
-					fullTagName = util.ReferenceExpand(tagName)
+			}
+			if tagName != "" && len(args) != 1 {
+				return fmt.Errorf("--name requires exactly one image")
+			}
+			if format != "oci" {
+				if len(args) != 1 {
+					return fmt.Errorf("%s export requires exactly one image", format)
 				}
-				reader, err = src.OCITarReader(fullTagName)
-			case "filesystem":
-				reader, err = src.TarReader()
-			default:
-				log.Fatalf("requested unknown format %s: %v", name, err)
+				if selected == nil {
+					selected = &v1.Platform{OS: "linux", Architecture: runtime.GOARCH}
+				}
 			}
-			if err != nil {
-				log.Fatalf("error getting reader for image %s: %v", name, err)
-			}
-			defer func() { _ = reader.Close() }()
-
-			// try to write the output file
-			var w io.Writer
-			switch outputFile {
-			case "":
-				log.Fatal("'outfile' flag is required")
-			case "-":
-				w = os.Stdout
-			default:
-				f, err := os.OpenFile(outputFile, os.O_CREATE|os.O_RDWR, 0644)
+			return cacheArchiveOutput(cmd, outputFile, func(writer io.Writer) error {
+				p, err := cachepkg.NewProvider(cacheDir)
 				if err != nil {
-					log.Fatalf("unable to open %s: %v", outputFile, err)
+					return err
 				}
-				defer func() { _ = f.Close() }()
-				w = f
-			}
-
-			_, err = io.Copy(w, reader)
-			return err
+				if format == "oci" {
+					return p.ExportOCIWithOptions(writer, args, cachepkg.ArchiveExportOptions{
+						Platform: selected, Name: tagName, Annotations: annotations})
+				}
+				fullname := util.ReferenceExpand(args[0])
+				ref, err := reference.Parse(fullname)
+				if err != nil {
+					return err
+				}
+				desc, err := p.FindDescriptor(&ref)
+				if err != nil {
+					return err
+				}
+				if desc == nil {
+					return fmt.Errorf("image %s is not in the local cache", fullname)
+				}
+				src := p.NewSource(&ref, &imagespec.Platform{OS: selected.OS, Architecture: selected.Architecture, Variant: selected.Variant}, desc)
+				var reader io.ReadCloser
+				if format == "docker" {
+					if tagName != "" {
+						fullname = util.ReferenceExpand(tagName)
+					}
+					reader, err = src.V1TarReader(fullname)
+				} else {
+					reader, err = src.TarReader()
+				}
+				if err != nil {
+					return err
+				}
+				defer func() { _ = reader.Close() }()
+				_, err = io.Copy(writer, reader)
+				return err
+			})
 		},
 	}
-
-	cmd.Flags().StringVar(&platform, "platform", strings.Join([]string{"linux", runtime.GOARCH}, "/"), "Platform to resolve an index to an image, if the provided image name is an index")
-	cmd.Flags().StringVar(&outputFile, "outfile", "", "Path to file to save output, '-' for stdout")
-	cmd.Flags().StringVar(&format, "format", "oci", "export format, one of 'oci' (OCI tar), 'docker' (docker tar), 'filesystem'")
-	cmd.Flags().StringVar(&tagName, "name", "", "override the provided image name in the exported tar file; useful only for format=oci")
-
+	cmd.Flags().StringVar(&platform, "platform", "", "Export only this OS/architecture[/variant]; defaults to all platforms for OCI, linux/<host architecture> for docker/filesystem")
+	cmd.Flags().StringVar(&outputFile, "outfile", "", "Output tar archive, or '-' for stdout (required)")
+	cmd.Flags().StringVar(&format, "format", "oci", "Export format: oci, docker, or filesystem")
+	cmd.Flags().StringVar(&tagName, "name", "", "Override the exported name (one image only)")
+	cmd.Flags().StringArrayVar(&annotationValues, "annotation", nil, "Outer OCI index annotation KEY=VALUE (repeatable)")
 	return cmd
 }
