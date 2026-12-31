@@ -12,6 +12,9 @@ kernels we do carry additional patches, which are mostly back-ported
 fixes from newer kernels. The full kernel source with patches can be
 found on [github](https://github.com/linuxkit/linux).
 
+For a metadata-only view of missing builds before scheduling compilation, see
+[kernel build planning](kernel-build-planning.md).
+
 ## Kernel Image Naming and Tags
 
 We publish the following kernel images:

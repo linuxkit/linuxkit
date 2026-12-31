@@ -15,6 +15,12 @@ All official LinuxKit packages are:
 
 ## CI and Package Builds
 
+`linuxkit pkg plan PATH --platforms linux/amd64,linux/arm64` reports published
+platform availability and content digests without compiling, pulling layers, or
+starting Docker/BuildKit. It uses the same tag calculation and overrides as
+`pkg show-tag`; registry failures are errors rather than reasons to build.
+See [build planning](kernel-build-planning.md#generic-package-checks).
+
 When building and merging packages, it is important to note that our CI process builds packages. The targets `make ci` and `make ci-pr` execute `make -C pkg build`. These in turn execute `linuxkit pkg build` for each package under `pkg/`. This in turn will try to pull the image whose tag matches the tree hash or, failing that, to build it.
 
 Any released image, i.e. any package under `pkg/` that has _not_ changed as
