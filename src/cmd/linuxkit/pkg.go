@@ -93,6 +93,7 @@ func pkgCmd() *cobra.Command {
 	cmd.AddCommand(pkgBuilderCmd())
 	cmd.AddCommand(pkgPushCmd(buildCmd))
 	cmd.AddCommand(pkgShowTagCmd())
+	cmd.AddCommand(pkgPlanCmd())
 	cmd.AddCommand(pkgManifestCmd())
 	cmd.AddCommand(pkgRemoteTagCmd())
 
