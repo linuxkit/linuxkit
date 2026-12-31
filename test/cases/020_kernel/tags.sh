@@ -30,10 +30,21 @@ trap clean_up EXIT
 # builder image is based on semver, i.e. 5.10.104-builder
 # and not hash, i.e. 5.10.104-9005a97e2b2cba68b4374092167b079a2874f66b-builder,
 # so get basic semver
-KERNEL_IMAGE=${KERNEL%%:*}
-KERNEL_TAG=${KERNEL##*:}
-KERNEL_SEMVER=${KERNEL_TAG%%-*}
-BUILDER=${KERNEL_IMAGE}:${KERNEL_SEMVER}-builder
+BUILDER=
+if [ -n "${LINUXKIT_KERNEL_CANDIDATES:-}" ]; then
+    CANDIDATE=$(python3 "${RT_PROJECT_ROOT}/../../kernel/ci.py" resolve-test \
+        --artifacts "${LINUXKIT_KERNEL_CANDIDATES}" --reference "${KERNEL}")
+    if [ "${CANDIDATE}" != null ]; then
+        KERNEL=$(printf '%s\n' "${CANDIDATE}" | jq -r .kernel)
+        BUILDER=$(printf '%s\n' "${CANDIDATE}" | jq -r .builder)
+    fi
+fi
+if [ -z "${BUILDER}" ]; then
+    KERNEL_IMAGE=${KERNEL%:*}
+    KERNEL_TAG=${KERNEL##*:}
+    KERNEL_SEMVER=${KERNEL_TAG%%-*}
+    BUILDER=${KERNEL_IMAGE}:${KERNEL_SEMVER}-builder
+fi
 BUILDERFILE=/tmp/kernel-builder-$$
 
 docker pull ${KERNEL}

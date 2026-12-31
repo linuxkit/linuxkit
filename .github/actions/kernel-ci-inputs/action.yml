@@ -1,0 +1,25 @@
+name: Kernel CI inputs
+description: Stage exact kernel images and redirect runtime fixtures to job-local digests
+inputs:
+  variants:
+    description: Kernel variants needed by this test job
+    default: kernel
+runs:
+  using: composite
+  steps:
+    - name: Free runner disk for OCI artifacts
+      shell: bash
+      run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+    - uses: ./.github/actions/kernel-ci-tools
+    - uses: actions/download-artifact@v4
+      with:
+        name: kernel-candidates
+        path: ${{ runner.temp }}/kernel-candidates
+    - name: Stage candidates
+      shell: bash
+      env:
+        VARIANTS: ${{ inputs.variants }}
+      run: |
+        python3 kernel/ci.py stage --artifacts "$RUNNER_TEMP/kernel-candidates" \
+          --cache "$HOME/.linuxkit/cache" --variants "$VARIANTS"
+        echo "LINUXKIT_KERNEL_CANDIDATES=$RUNNER_TEMP/kernel-candidates" >> "$GITHUB_ENV"

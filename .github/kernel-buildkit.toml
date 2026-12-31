@@ -1,0 +1,3 @@
+[worker.oci]
+  # Limit simultaneous Dockerfile operations; the builder also has a cgroup limit.
+  max-parallelism = 1

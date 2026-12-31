@@ -1,0 +1,31 @@
+name: Kernel CI tools
+description: Install the tested LinuxKit CLI and a pinned OCI registry utility
+inputs:
+  arch:
+    description: Native Linux architecture
+    default: amd64
+  run-id:
+    description: Workflow run that built LinuxKit
+    default: ${{ github.run_id }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: linuxkit-${{ inputs.arch }}-linux
+        path: ${{ runner.temp }}/kernel-ci-bin
+        run-id: ${{ inputs.run-id }}
+        github-token: ${{ github.token }}
+    - shell: bash
+      env:
+        BINARY_ARCH: ${{ inputs.arch }}
+      run: |
+        chmod +x "$RUNNER_TEMP/kernel-ci-bin/linuxkit-$BINARY_ARCH-linux"
+        ln -sf "linuxkit-$BINARY_ARCH-linux" "$RUNNER_TEMP/kernel-ci-bin/linuxkit"
+        echo "$RUNNER_TEMP/kernel-ci-bin" >> "$GITHUB_PATH"
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: src/cmd/linuxkit/go.mod
+    - shell: bash
+      working-directory: ${{ runner.temp }}
+      run: GOBIN="$RUNNER_TEMP/kernel-ci-bin" go install github.com/regclient/regclient/cmd/regctl@v0.8.3

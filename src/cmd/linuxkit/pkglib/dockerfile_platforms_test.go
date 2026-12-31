@@ -10,6 +10,27 @@ import (
 	"github.com/moby/buildkit/frontend/dockerfile/parser"
 )
 
+func TestDockerfileContextName(t *testing.T) {
+	for input, expected := range map[string]string{
+		"docker.io/linuxkit/kernel:pinned": "linuxkit/kernel:pinned",
+		"linuxkit/kernel:pinned":           "linuxkit/kernel:pinned",
+		"docker.io/library/alpine:latest":  "alpine",
+		"alpine":                           "alpine",
+		"alpine:3.21":                      "alpine:3.21",
+		"localhost:5087/team/kernel:tag":   "localhost:5087/team/kernel:tag",
+	} {
+		t.Run(input, func(t *testing.T) {
+			actual, err := dockerfileContextName(input)
+			if err != nil || actual != expected {
+				t.Fatalf("context name %q, %v; want %q", actual, err, expected)
+			}
+		})
+	}
+	if _, err := dockerfileContextName("invalid image name"); err == nil {
+		t.Fatal("accepted an invalid context name")
+	}
+}
+
 func TestDockerfileBasePlatforms(t *testing.T) {
 	source := `ARG SDK
 ARG ALPINE=alpine:3.21

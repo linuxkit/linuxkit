@@ -6,57 +6,71 @@ on:
     types: [completed]
     branches: [master, main]
 
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: linuxkit-package-publication
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
 jobs:
-  packages:
-    if: >
+  current_run:
+    name: Check Publication Revision
+    if: >-
       github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.conclusion == 'success'
-    env:
-      linuxkit_file: linuxkit-amd64-linux
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    outputs:
+      current: ${{ steps.current.outputs.current }}
+    steps:
+    - uses: actions/github-script@v7
+      id: current
+      with:
+        script: |
+          const run = context.payload.workflow_run;
+          const head = await github.rest.repos.getCommit({
+            owner: context.repo.owner, repo: context.repo.repo, ref: run.head_branch
+          });
+          core.setOutput('current', head.data.sha === run.head_sha ? 'true' : 'false');
+
+  packages:
+    needs: current_run
+    if: needs.current_run.outputs.current == 'true'
     name: Publish Changed Packages
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     steps:
     - name: Check out code
       uses: actions/checkout@v4
-    - name: Ensure bin/ directory
-      run: mkdir -p bin
-    - name: Download linuxkit
-      uses: actions/github-script@v7
       with:
-        github-token: ${{secrets.GITHUB_TOKEN}}
-        script: |
-          var artifacts = await github.rest.actions.listWorkflowRunArtifacts({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              run_id: ${{github.event.workflow_run.id }},
-          });
-          var matchArtifact = artifacts.data.artifacts.filter((artifact) => {
-            return artifact.name == "${{ env.linuxkit_file }}"
-          })[0];
-          var download = await github.rest.actions.downloadArtifact({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              artifact_id: matchArtifact.id,
-              archive_format: 'zip',
-          });
-          var fs = require('fs');
-          fs.writeFileSync('${{github.workspace}}/bin/${{ env.linuxkit_file }}.zip', Buffer.from(download.data));
-    - name: unzip linuxkit
-      run: cd bin && unzip ${{ env.linuxkit_file }}.zip
-    - name: Symlink Linuxkit
-      run: |
-        chmod ugo+x bin/${{ env.linuxkit_file }}
-        sudo ln -s $(pwd)/bin/${{ env.linuxkit_file }} /usr/local/bin/linuxkit
-        /usr/local/bin/linuxkit version
+        ref: ${{ github.event.workflow_run.head_sha }}
+        persist-credentials: false
+    - uses: ./.github/actions/kernel-ci-tools
+      with:
+        run-id: ${{ github.event.workflow_run.id }}
+    - name: Free runner disk for tested artifacts
+      run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+    - name: Download tested kernel artifacts
+      uses: actions/download-artifact@v4
+      with:
+        name: kernel-candidates
+        path: ${{ runner.temp }}/kernel-candidates
+        run-id: ${{ github.event.workflow_run.id }}
+        github-token: ${{ github.token }}
     - name: Restore Package Cache
       uses: actions/cache@v4
       with:
         path: ~/.linuxkit/cache/
-        key: ${{ runner.os }}-linuxkit-${{ github.sha }}
+        key: ${{ runner.os }}-linuxkit-${{ github.event.workflow_run.head_sha }}
         restore-keys: |
           ${{ runner.os }}-linuxkit-
     - name: Login to Docker Hub
-      uses: docker/login-action@v2
+      uses: docker/login-action@v3
       with:
         username: ${{ secrets.DOCKERHUB_USERNAME }}
         password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -69,9 +83,12 @@ jobs:
         make OPTIONS="--skip-platforms linux/s390x" -C pkg push PUSHOPTIONS="--nobuild"
 
     - name: Publish Kernels
-      # this should only push changed ones:
-      #  - unchanged: already in the registry
-      #  - changed: already built and cached, so only will push
-      # No need to skip s390x, since kernel build.yml files all have explicit archs
+      # Use exact outputs from the successful trusted-branch CI run. No builds.
+      env:
+        GH_TOKEN: ${{ github.token }}
+        KERNEL_UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
+        KERNEL_UPSTREAM_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        KERNEL_UPSTREAM_BRANCH: ${{ github.event.workflow_run.head_branch }}
       run: |
-        make -C kernel push
+        python3 kernel/ci.py publish --artifacts "$RUNNER_TEMP/kernel-candidates" \
+          --cache "$RUNNER_TEMP/kernel-publish-cache"

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/containerd/platforms"
+	dockerreference "github.com/distribution/reference"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 	"github.com/moby/buildkit/frontend/dockerfile/shell"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -14,6 +15,16 @@ import (
 type dockerfileBase struct {
 	name      string
 	platforms []imagespec.Platform
+}
+
+// Dockerfile named-context keys use the frontend's familiar name, even when FROM
+// uses a fully qualified registry reference. A default :latest is also removed.
+func dockerfileContextName(name string) (string, error) {
+	named, err := dockerreference.ParseNormalizedNamed(name)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(dockerreference.FamiliarString(named), ":latest"), nil
 }
 
 // dockerfileBases resolves FROM platforms with the same automatic arguments as

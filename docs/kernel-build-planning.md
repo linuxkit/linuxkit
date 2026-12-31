@@ -5,8 +5,9 @@ is scheduled. It reports the complete expected output set and produces separate
 matrices for missing kernel and tool outputs. It does not compile kernels, pull
 image layers, start Docker/BuildKit, or publish tags.
 
-This is a planning interface for subsequent CI integration. The current workflows
-do not yet consume its matrices or request build approval from them.
+The CI workflows consume this interface to schedule missing builds and stage
+unpublished test inputs. See [kernel CI](kernel-ci.md) for approval setup,
+artifact handoff, test coverage, and publication.
 
 ## Run the planner
 
@@ -80,10 +81,10 @@ kernel-matrix job. Debug kernels are independent. The planner does not put reusa
 outputs into either build matrix.
 
 - All images available: both matrices are empty and all three build booleans are
-  false. Future CI should bypass compilation approval and use the existing images.
+  false. CI bypasses compilation approval and uses the existing images by digest.
 - One debug platform missing: only that kernel-matrix row is emitted.
 - Only BCC/perf missing: the tools matrix is nonempty, while matching regular
-  kernels are reused. Future CI must allow this when the kernel matrix is empty.
+  kernels are reused. CI allows this when the kernel matrix is empty.
 - Regular kernel and tools missing: tools depend on that regular-kernel output.
 
 The result does not start jobs or approve spending, assemble multi-platform

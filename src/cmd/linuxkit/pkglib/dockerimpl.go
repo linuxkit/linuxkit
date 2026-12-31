@@ -747,7 +747,11 @@ func (dr *dockerRunnerImpl) Build(ctx context.Context, tag, pkg, dockerContext, 
 			}
 			solveOpts.OCIStores["linuxkit-cache"] = store
 			for image, hash := range imageStores {
-				solveOpts.FrontendAttrs["context:"+image] = fmt.Sprintf("oci-layout:%s@%s", "linuxkit-cache", hash)
+				contextName, err := dockerfileContextName(image)
+				if err != nil {
+					return fmt.Errorf("resolve cached Dockerfile context %s: %w", image, err)
+				}
+				solveOpts.FrontendAttrs["context:"+contextName] = fmt.Sprintf("oci-layout:%s@%s", "linuxkit-cache", hash)
 			}
 		}
 	}
