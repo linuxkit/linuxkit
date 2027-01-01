@@ -6,8 +6,10 @@ matrices for missing kernel and tool outputs. It does not compile kernels, pull
 image layers, start Docker/BuildKit, or publish tags.
 
 The CI workflows consume this interface to schedule missing builds and stage
-unpublished test inputs. See [kernel CI](kernel-ci.md) for approval setup,
-artifact handoff, test coverage, and publication.
+unpublished test inputs. Before scheduling compilation after a merge, CI can
+recover matching PR artifacts and remove those outputs from its build matrices;
+the standalone planner remains registry-only. See [kernel CI](kernel-ci.md) for
+approval setup, artifact handoff, test coverage, and publication.
 
 ## Run the planner
 

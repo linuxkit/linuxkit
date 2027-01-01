@@ -33,13 +33,16 @@ approval or individual build-matrix checks separately.
 ## Workflow
 
 1. `Plan Kernel Builds` runs the CLI from the same checkout, uploads `plan.json`
-   and producer information, and exposes two missing-build matrices. A registry
-   error stops the plan. Package compilation and ordinary Go/orchestration checks
-   remain independent of kernel approval.
+   and producer information, and exposes two missing-build matrices. Published
+   outputs are reused first. On a push to `master`/`main`, the planner attempts
+   [PR artifact recovery](#reuse-pr-builds-after-merge) before scheduling remaining
+   builds. Registry or GitHub access errors stop planning. Package compilation
+   and ordinary Go/orchestration checks remain independent of kernel approval.
 2. `Kernel Artifact Transport Tests` checks assembly, attestation preservation,
    a job-local Docker registry, and an unpublished OCI BuildKit input with tiny
    scratch fixtures. It never builds a kernel.
-3. A nonempty plan requests one environment approval before compilation. Regular
+3. Outputs still missing after registry lookup and PR recovery request one
+   environment approval before compilation. Regular
    and debug kernels run in the first matrix; BCC/perf run in a second matrix with
    their matching regular-kernel input. Tools-only plans reuse the regular kernel
    and run even when the first matrix is skipped.
@@ -65,6 +68,9 @@ If everything exists, approval and both build matrices are skipped. The candidat
 receipt identifies the existing images by digest; no kernel image tar is uploaded.
 Runtime jobs still stage and test those exact published inputs. Tests that boot a
 kernel wait for candidate preparation; package compilation and CLI checks do not.
+If all missing outputs are recovered from a PR, compilation and approval are also
+skipped, but the recovered images are still assembled, tested, and uploaded for
+publication by the trusted-branch run.
 The matrix jobs have fixed names, `Build Kernels` and `Build Kernel Tools`, so
 skipping them before matrix expansion does not display unresolved expressions.
 
@@ -99,7 +105,12 @@ These are CI data files, separate from the generic OCI format. Archive validatio
 and checksums are required before import or use. Successful earlier-attempt
 artifacts may be retained by a rerun of failed jobs within the same run and SHA.
 Artifacts are retained for seven days; missing artifacts fail rather than trigger
-an implicit rebuild during testing or publication.
+an implicit rebuild during testing or publication. Each candidate assembly also
+uploads `kernel-candidate-metadata`, containing just its `receipt.json`. Recovery
+reads this small artifact before deciding whether to download `images.tar`.
+`kernel-recovered` contains validated per-output OCI archives and worker receipts
+bound to the new trusted-branch run. Its plan retains the original PR producer,
+artifact IDs/checksums, runtime digests, and pinned module SDKs.
 
 `Kernel Tests` additionally boots every active regular/debug amd64 candidate and
 builds and inserts an external module using its recorded SDK, pinned by digest.
@@ -113,21 +124,57 @@ arm64 and RISC-V currently have build-time checks, not this VM boot/module-inser
 coverage. BCC/perf outputs are validated and transported but do not gain new
 runtime tool tests in this change.
 
-## Follow-up: reuse PR builds after merge
+## Reuse PR builds after merge
 
-PR CI and trusted-branch CI currently have separate build/test lifecycles. For a
-missing image, PR CI builds and tests output A; after merge, main-branch CI may
-build and test output B because A has not been published and is not recovered yet.
-The publication workflow publishes B without compiling again. Approval is per run,
-so both CI runs may separately request it. Existing published outputs are reused
-in either run without compilation or approval.
+For missing images, PR CI builds and tests output A. After merge, trusted-branch
+CI first checks the registry, then attempts to recover A from the PR introduced
+by the current merge/squash commit. It reruns the integration tests with merged
+code and publishes the exact outputs tested by that trusted-branch run. Full
+recovery avoids a second compilation and a second environment approval. Partial
+recovery leaves only the remaining outputs in the build matrices.
 
-The remaining optimization is to recover eligible successful PR artifacts by
-matching build inputs, validate their producer and checks, and rerun integration
-tests with the merged code. Main-branch CI could then test recovered output A and
-hand it to publication, avoiding build B.
-Do not assume recompilation reproduces identical bytes or require identical Git
-commit IDs when the build inputs match.
+Recovery uses GitHub's workflow-run, job, PR, Git-tree, and artifact records. The
+PR must be merged into the current branch at the current commit. Its latest
+successful CI run must belong to this repository's `.github/workflows/ci.yml`,
+match the PR's source repository/head SHA, and have successful required test jobs.
+Archived builds additionally require successful approval and worker jobs. Fork
+PRs are supported even when GitHub omits the run's PR association array; source
+repository and commit checks still apply. Retained artifacts from successful
+earlier attempts of that run are accepted after a successful rerun.
+
+The PR receipt cannot establish eligibility on its own. The source PR head and
+CI checkout must contain the same committed common/series input trees and extra
+build-argument files as the merged checkout. The output identity, expanded build
+arguments, version, architecture, and hash-qualified reference must also match.
+The CI checkout must be the PR head or its merge commit. Git SHAs may differ;
+producer code and Makefiles are never executed during recovery.
+
+GitHub artifact checksums, ZIP members, the source archive checksum, OCI graph,
+platform descriptors, and module SDK labels are checked before use. Per-platform
+recovery preserves runtime and attestation descriptors. If every platform in a
+group is recovered, assembly preserves the PR's complete tested image index.
+BCC/perf recovery also requires its regular-kernel manifest to match the one the
+current run will use. A tool still needing compilation can import a recovered
+regular kernel without rebuilding it.
+
+Absent, expired, invalid, or incompatible PR artifacts remain missing and require
+normal approval before compilation. Source runs without the metadata artifact,
+direct pushes without an associated merged PR, and changed input trees follow
+that path too. There is no search across unrelated PRs or reuse between open PRs.
+Authentication, rate-limit, and transport failures fail the planner; they do not
+authorize fallback builds. Testing and publication never compile missing inputs.
+
+The workflow summary records registry reuse, recovered outputs, and remaining
+builds. `kernel-plan/recovery.json` records recovery outcomes, while
+`recovery-source-<run-id>.json` retains each recovered source's original receipt.
+Only the planner receives additional `pull-requests: read` permission; it uses
+the existing read-only `GITHUB_TOKEN`, with no new secrets or environment setup.
+
+This is a CI post-processing step. `linuxkit pkg plan`, `kernel/plan.py`, and
+`make -C kernel plan` remain registry-only, metadata-only interfaces. The internal
+`kernel/ci.py plan` step can download and validate PR image archives and has a
+45-minute timeout to allow that transfer. Mixed tool-build jobs download the
+recovery artifact when they need a recovered regular-kernel dependency.
 
 ## Local verification
 

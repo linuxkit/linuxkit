@@ -177,25 +177,46 @@ jobs:
     name: Plan Kernel Builds
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       has_builds: ${{ steps.plan.outputs.has_builds }}
       has_kernel_builds: ${{ steps.plan.outputs.has_kernel_builds }}
       has_tool_builds: ${{ steps.plan.outputs.has_tool_builds }}
+      has_recovered: ${{ steps.plan.outputs.has_recovered }}
       kernel_matrix: ${{ steps.plan.outputs.kernel_matrix }}
       tool_matrix: ${{ steps.plan.outputs.tool_matrix }}
     steps:
     - uses: actions/checkout@v4
     - uses: ./.github/actions/kernel-ci-tools
+    - name: Free runner disk for PR artifacts
+      run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet
     - name: Plan missing outputs
       id: plan
-      run: python3 kernel/ci.py plan --output "$RUNNER_TEMP/kernel-plan"
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        python3 kernel/ci.py plan --output "$RUNNER_TEMP/kernel-plan" \
+          --recovered "$RUNNER_TEMP/kernel-recovered" --recovery-cache "$RUNNER_TEMP/kernel-recovery-cache"
     - uses: actions/upload-artifact@v4
       with:
         name: kernel-plan
         path: ${{ runner.temp }}/kernel-plan
         if-no-files-found: error
         overwrite: true
+        retention-days: 7
+    - name: Upload recovered PR outputs
+      uses: actions/upload-artifact@v4
+      if: steps.plan.outputs.has_recovered == 'true'
+      with:
+        name: kernel-recovered
+        path: ${{ runner.temp }}/kernel-recovered
+        if-no-files-found: error
+        overwrite: true
+        compression-level: 0
         retention-days: 7
 
   kernel_transport_tests:
@@ -303,12 +324,23 @@ jobs:
       with:
         name: kernel-output-${{ matrix.dependency_artifact }}
         path: ${{ runner.temp }}/kernel-input
+    - name: Download recovered regular-kernel input
+      uses: actions/download-artifact@v4
+      if: matrix.dependency_recovered != ''
+      with:
+        name: kernel-recovered
+        path: ${{ runner.temp }}/kernel-recovered
     - name: Build or reuse ${{ matrix.id }}
       env:
         OUTPUT_ID: ${{ matrix.id }}
+        RECOVERED_DEPENDENCY: ${{ matrix.dependency_recovered }}
       run: |
+        input="$RUNNER_TEMP/kernel-input"
+        if [ -n "$RECOVERED_DEPENDENCY" ]; then
+          input="$RUNNER_TEMP/kernel-recovered/kernel-output-$RECOVERED_DEPENDENCY"
+        fi
         python3 kernel/ci.py worker --plan-dir "$RUNNER_TEMP/kernel-plan" \
-          --id "$OUTPUT_ID" --input "$RUNNER_TEMP/kernel-input" \
+          --id "$OUTPUT_ID" --input "$input" \
           --cache "$RUNNER_TEMP/kernel-cache" --output "$RUNNER_TEMP/kernel-output"
     - uses: actions/upload-artifact@v4
       with:
@@ -344,6 +376,12 @@ jobs:
       with:
         pattern: kernel-output-*
         path: ${{ runner.temp }}/kernel-outputs
+    - name: Download recovered PR outputs
+      uses: actions/download-artifact@v4
+      if: needs.kernel_plan.outputs.has_recovered == 'true'
+      with:
+        name: kernel-recovered
+        path: ${{ runner.temp }}/kernel-outputs
     - name: Assemble exact candidate indexes
       run: |
         python3 kernel/ci.py assemble --plan-dir "$RUNNER_TEMP/kernel-plan" \
@@ -356,6 +394,14 @@ jobs:
         if-no-files-found: error
         overwrite: true
         compression-level: 0
+        retention-days: 7
+    - name: Upload candidate metadata for post-merge recovery
+      uses: actions/upload-artifact@v4
+      with:
+        name: kernel-candidate-metadata
+        path: ${{ runner.temp }}/kernel-candidates/receipt.json
+        if-no-files-found: error
+        overwrite: true
         retention-days: 7
 
   gen_package_test_matrix:

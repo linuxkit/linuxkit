@@ -128,7 +128,7 @@ KERNEL_VERSIONS=$(call uniq,$(foreach l,$(KERNELS),$(word 1,$(subst -, ,$(l)))))
 
 # Offline orchestration checks; no Docker daemon or kernel compilation needed.
 test:
-	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_makefile.py test_retag.py test_cross_build.py test_plan.py test_ci.py
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_makefile.py test_retag.py test_cross_build.py test_plan.py test_ci.py test_recovery.py
 
 # Read-only registry planning. Use make -s for JSON without directory chatter.
 plan:
