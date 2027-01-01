@@ -111,6 +111,8 @@ func main() {
 		restartCmd(ctx, args[1:])
 	case "system-init":
 		systemInitCmd(ctx, args[1:])
+	case logDriverCommand:
+		logDriverCmd()
 	default:
 		fmt.Printf("%q is not valid command.\n\n", args[0])
 		flag.Usage()

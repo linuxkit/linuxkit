@@ -21,7 +21,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var nameRE = regexp.MustCompile(`^[a-z0-9_-]*$`)
+var (
+	nameRE    = regexp.MustCompile(`^[a-z0-9_-]*$`)
+	restartRE = regexp.MustCompile(`^(always|on-failure(:[1-9][0-9]*)?)$`)
+)
 
 // Moby is the type of a Moby config file
 type Moby struct {
@@ -196,6 +199,7 @@ type Runtime struct {
 	Interfaces *[]Interface   `yaml:"interfaces,omitempty,omitempty" json:"interfaces,omitempty"`
 	BindNS     Namespaces     `yaml:"bindNS,omitempty" json:"bindNS,omitempty"`
 	Namespace  *string        `yaml:"namespace,omitempty" json:"namespace,omitempty"`
+	Restart    *string        `yaml:"restart,omitempty" json:"restart,omitempty"`
 }
 
 // Namespaces is the type for configuring paths to bind namespaces
@@ -742,8 +746,30 @@ func assignRuntime(v1, v2 *Runtime) Runtime {
 			Uts:    assignStringPtr(v1.BindNS.Uts, v2.BindNS.Uts),
 		},
 		Namespace: &runtimeNamespace,
+		Restart:   assignStringPtr(v1.Restart, v2.Restart),
 	}
 	return runtime
+}
+
+// validateRestart checks the restart policy, and that a restarted container
+// would be the same as after the first start: interfaces and bound namespaces
+// belong to the first process, and are only set up by the service command.
+func validateRestart(r Runtime) error {
+	if *r.Restart == "" || *r.Restart == "no" {
+		return nil
+	}
+	if !restartRE.MatchString(*r.Restart) {
+		return fmt.Errorf("invalid runtime.restart %q, must be no, always, on-failure or on-failure:<max restarts>", *r.Restart)
+	}
+	if len(*r.Interfaces) > 0 {
+		return fmt.Errorf("runtime.restart cannot be used with runtime.interfaces")
+	}
+	for _, ns := range []*string{r.BindNS.Cgroup, r.BindNS.Ipc, r.BindNS.Mnt, r.BindNS.Net, r.BindNS.Pid, r.BindNS.User, r.BindNS.Uts} {
+		if *ns != "" {
+			return fmt.Errorf("runtime.restart cannot be used with runtime.bindNS")
+		}
+	}
+	return nil
 }
 
 // assignStringEmpty does ordered overrides if strings are empty, for
@@ -1190,6 +1216,9 @@ func ConfigToOCI(yaml *Image, config imagespec.ImageConfig, idMap map[string]uin
 	}
 
 	runtime = assignRuntime(label.Runtime, yaml.Runtime)
+	if err := validateRestart(runtime); err != nil {
+		return oci, runtime, fmt.Errorf("%s: %w", yaml.Name, err)
+	}
 
 	return oci, runtime, nil
 }

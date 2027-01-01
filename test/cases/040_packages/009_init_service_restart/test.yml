@@ -1,0 +1,33 @@
+kernel:
+  image: linuxkit/kernel:6.18.71
+  cmdline: "console=ttyS0 console=ttyAMA0"
+init:
+  - linuxkit/init:03a131bdf6b844ba581f9187349ecdc2c3e5be91
+  - linuxkit/runc:07fa3fb4f171d0875f6c4f2c19885f21d9480458
+  - linuxkit/containerd:53d65b95f88c491660acc7be0989f715cfb1adbe
+services:
+  - name: victim
+    image: alpine:3.21
+    command: ["sh", "-c", "echo started; exec sleep 3600"]
+    runtime:
+      restart: on-failure
+  - name: check
+    image: alpine:3.21
+    binds:
+      - /check.sh:/check.sh
+      - /dev/console:/dev/console
+      - /var/log:/var/log
+    devices:
+      - path: "/dev/console"
+        type: c
+        major: 5
+        minor: 1
+        mode: "0666"
+    command: ["sh", "./check.sh"]
+    pid: host
+    capabilities:
+      - CAP_KILL
+      - CAP_SYS_BOOT
+files:
+  - path: check.sh
+    source: ./check.sh

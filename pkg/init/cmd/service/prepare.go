@@ -23,6 +23,7 @@ type Runtime struct {
 	Interfaces []Interface   `yaml:"interfaces" json:"interfaces,omitempty"`
 	BindNS     Namespaces    `yaml:"bindNS" json:"bindNS,omitempty"`
 	Namespace  string        `yaml:"namespace,omitempty" json:"namespace,omitempty"`
+	Restart    string        `yaml:"restart,omitempty" json:"restart,omitempty"`
 }
 
 // Namespaces is the type for configuring paths to bind namespaces

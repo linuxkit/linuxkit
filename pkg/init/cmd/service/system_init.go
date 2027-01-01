@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,40 +26,6 @@ const (
 	// containerd, for its socket to appear and accept connections.
 	containerdStartTimeout = 60 * time.Second
 )
-
-func cleanupTask(ctx context.Context, ctr client.Container) error {
-	task, err := ctr.Task(ctx, nil)
-	if err != nil {
-		if errdefs.IsNotFound(err) {
-			return nil
-		}
-		return errors.Wrap(err, "getting task")
-	}
-
-	deleteErr := make(chan error, 1)
-	deleteCtx, deleteCancel := context.WithCancel(ctx)
-	defer deleteCancel()
-
-	go func(ctx context.Context, ch chan error) {
-		_, err := task.Delete(ctx)
-		if err != nil {
-			ch <- errors.Wrap(err, "killing task")
-		}
-		ch <- nil
-	}(deleteCtx, deleteErr)
-
-	sig := syscall.SIGKILL
-	if err := task.Kill(ctx, sig); err != nil && !errdefs.IsNotFound(err) {
-		return errors.Wrapf(err, "killing task with %q", sig)
-	}
-
-	select {
-	case err := <-deleteErr:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
 
 // exitedError reaps the exited containerd process ctrd and reports how it
 // exited. It never returns nil.
@@ -204,12 +171,12 @@ func systemInitCmd(ctx context.Context, args []string) {
 	}
 
 	// connect to containerd
-	client, err := client.New(*sock)
+	cli, err := client.New(*sock)
 	if err != nil {
 		log.WithError(err).Fatal("creating containerd client")
 	}
 
-	ctrs, err := listContainers(ctx, cmd, client, deadline)
+	ctrs, err := listContainers(ctx, cmd, cli, deadline)
 	if err != nil {
 		rebootAndExit(errors.Wrap(err, "listing containers"))
 	}
@@ -217,20 +184,18 @@ func systemInitCmd(ctx context.Context, args []string) {
 	// Clean up any old containers
 	// None of the errors in this loop are fatal since we want to
 	// keep trying.
+	var wg sync.WaitGroup
 	for _, ctr := range ctrs {
 		log.Infof("Cleaning up stale service: %q", ctr.ID())
-		log := log.WithFields(log.Fields{
-			"service": ctr.ID(),
-		})
-
-		if err := cleanupTask(ctx, ctr); err != nil {
-			log.WithError(err).Error("cleaning up task")
-		}
-
-		if err := ctr.Delete(ctx); err != nil {
-			log.WithError(err).Error("deleting container")
-		}
+		wg.Add(1)
+		go func(ctr client.Container) {
+			defer wg.Done()
+			if err := removeContainer(ctx, ctr); err != nil {
+				log.WithError(err).WithField("service", ctr.ID()).Error("cleaning up stale service")
+			}
+		}(ctr)
 	}
+	wg.Wait()
 
 	// Start up containers
 	files, err := os.ReadDir(*path)
