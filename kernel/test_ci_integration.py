@@ -2,6 +2,8 @@
 """Tiny real OCI/BuildKit integration fixture; never compiles a kernel."""
 
 import gzip
+import argparse
+import copy
 import io
 import json
 import os
@@ -11,6 +13,7 @@ import tarfile
 import tempfile
 import subprocess
 from unittest.mock import patch
+import zipfile
 
 import ci
 
@@ -63,6 +66,52 @@ def fixture_archive(path, architecture):
     return root, runtime, attestation
 
 
+def recover_fixture(root, candidates, value, origin):
+    """Use real ZIP/OCI transport; substitute only GitHub metadata and Git trees."""
+    from test_recovery import HEAD, MERGE, PR_ORIGIN, TREE, source_record
+
+    receipt = ci.read_json(candidates / "receipt.json")
+    receipt["producer"] = dict(PR_ORIGIN, repository=origin["repository"],
+                               workflow=origin["repository"] + "/.github/workflows/ci.yml@refs/pull/42/merge")
+    metadata = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
+    source = source_record(value)
+    archives = {}
+    for artifact, files in ((source["metadata"], {"receipt.json": metadata}),
+                            (source["archive"], {"receipt.json": metadata,
+                                                   "images.tar": (candidates / "images.tar").read_bytes()})):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+        archives[artifact["id"]] = stream.getvalue()
+        artifact.update(digest=ci.digest_bytes(stream.getvalue()), size_in_bytes=len(stream.getvalue()))
+    client = ci.recovery.GitHub(origin["repository"], "fixture-token")
+    client.sources = lambda revision, branch: [source]
+    client.commit = lambda revision: {"parents": [{"sha": origin["revision"]}, {"sha": HEAD}]}
+    client.tree_entry = lambda revision, path: TREE
+    client.open = lambda path: io.BytesIO(archives[int(path.split("/")[-2])])
+    current = dict(origin, workflow=origin["repository"] + "/.github/workflows/ci.yml@refs/heads/master", run_id="456")
+    args = argparse.Namespace(output=root / "recovered-plan", recovered=root / "recovered-workers",
+                              recovery_cache=root / "recovery-cache", riscv_builder="amd64")
+    environment = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/master", "GH_TOKEN": "fixture-token",
+                   "GITHUB_OUTPUT": str(root / "recovery-outputs"), "GITHUB_STEP_SUMMARY": str(root / "recovery-summary")}
+    with patch.dict(os.environ, environment), patch.object(ci, "producer", return_value=current), \
+            patch.object(ci.recovery, "GitHub", return_value=client), \
+            patch.object(ci, "committed_input", return_value=TREE), \
+            patch.object(ci.plan, "plan", return_value=copy.deepcopy(value)):
+        ci.prepare(args)
+        recovered = ci.read_json(args.output / "plan.json")
+        assert recovered["has_recovered"] and not recovered["has_builds"]
+        assert all(p["recovery"]["producer"]["revision"] == MERGE for p in recovered["outputs"])
+        ci.assemble(argparse.Namespace(plan_dir=args.output, inputs=args.recovered,
+                                      output=root / "recovered-candidates", cache=root / "recovered-assembled"))
+        result = ci.load_candidates(root / "recovered-candidates")
+    # Recovering every platform must reproduce the exact tested PR index, not
+    # merely equivalent filesystems. Runtime and attestation blobs stay intact.
+    assert result["images"][0]["root_digest"] == receipt["images"][0]["root_digest"]
+    assert result["images"][0]["platforms"] == receipt["images"][0]["platforms"]
+
+
 def main():
     for binary in ("linuxkit", "regctl", "docker"):
         if shutil.which(binary) is None:
@@ -80,7 +129,10 @@ def main():
         for arch in ("amd64", "arm64"):
             item = {"id": "9.1.x-kernel-" + arch, "series": "9.1.x", "version": "9.1.3", "variant": "kernel",
                     "platform": "linux/" + arch, "build_platform": "linux/" + arch,
-                    "reference": REFERENCE, "status": "build", "input_hash": "fixture", "dependencies": []}
+                    "reference": REFERENCE, "status": "build", "input_hash": "fixture", "dependencies": [],
+                    "cwd": "kernel", "argv": ["linuxkit", "pkg", "build", ".", "--platforms", "linux/" + arch,
+                                             "--build-yml", "common/build-kernel.yml", "--hash", "fixture",
+                                             "--tag", "9.1.3-{{.Hash}}"]}
             outputs.append(item)
         value = {"schema_version": 1, "outputs": outputs, "reused": [], "has_builds": True,
                  "has_kernel_builds": True, "has_tool_builds": False,
@@ -106,7 +158,6 @@ def main():
                 return "sha256:" + "f" * 64 + "\n"
             return original_reg(*args, **kwargs)
 
-        import argparse
         candidates = root / "candidates"
         with patch.object(ci, "reg", side_effect=registry):
             ci.assemble(argparse.Namespace(plan_dir=plan_dir, inputs=root / "workers",
@@ -117,6 +168,7 @@ def main():
         manifest = ci.raw_manifest(source)
         assert {d["digest"]: d for d in manifest["manifests"]} == originals
         assert {p["platform"] for p in merged["platforms"]} == {"linux/amd64", "linux/arm64"}
+        recover_fixture(root, candidates, value, origin)
 
         # Exercise the job-local registry path used by Docker module builds and
         # redirected runtime fixtures. Remove only containers created here.
@@ -179,7 +231,7 @@ def main():
             # Only this fixture's dedicated builder is removed.
             subprocess.run(["docker", "rm", "--force", builder], check=False)
             subprocess.run(["docker", "volume", "rm", builder + "-state"], check=False)
-        print("Validated: multi-platform assembly, attestation descriptors, receipts, local-registry staging, and unpublished OCI BuildKit input")
+        print("Validated: PR artifact recovery, exact multi-platform indexes, attestation descriptors, receipts, local-registry staging, and unpublished OCI BuildKit input")
 
 
 if __name__ == "__main__":

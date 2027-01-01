@@ -18,6 +18,7 @@ import urllib.request
 import urllib.parse
 
 import plan
+import recovery
 
 
 HERE = Path(__file__).resolve().parent
@@ -114,16 +115,149 @@ def matrix(value, kind):
         dependency = item["dependencies"][0] if item["dependencies"] else ""
         result.append({"id": item["id"], "binary_arch": host.split("/")[1],
                        "runner": "ubuntu-24.04-arm" if host == "linux/arm64" else "ubuntu-24.04",
-                       "dependency_artifact": dependency if dependency and outputs[dependency]["status"] == "build" else ""})
+                       "dependency_artifact": dependency if dependency and outputs[dependency]["status"] == "build" else "",
+                       "dependency_recovered": dependency if dependency and outputs[dependency]["status"] == "recover" else ""})
     return {"include": result}
+
+
+def refresh_plan(value):
+    for kind, variants in (("kernel", ("kernel", "debug")), ("tool", ("bcc", "perf"))):
+        rows = [p for p in value["outputs"] if p["status"] == "build" and p["variant"] in variants]
+        value[kind + "_matrix"] = {"include": rows}
+        value["has_" + kind + "_builds"] = bool(rows)
+    value["has_builds"] = value["has_kernel_builds"] or value["has_tool_builds"]
+    value["recovered"] = [p["id"] for p in value["outputs"] if p["status"] == "recover"]
+    value["has_recovered"] = bool(value["recovered"])
+
+
+@functools.lru_cache(maxsize=1024)
+def committed_input(revision, path):
+    entry = run(["git", "ls-tree", revision, "--", path], capture=True).strip()
+    if not entry:
+        raise recovery.Unavailable("current checkout lacks committed input " + path)
+    mode, kind, sha = entry.split("\t", 1)[0].split()
+    return {"mode": mode, "type": kind, "sha": sha}
+
+
+def matching_recovery_rows(client, source, receipt, value, origin):
+    old_origin = recovery.validate_producer(client, source, receipt)
+    old = {p["id"]: p for p in receipt["plan"]["outputs"]}
+    if len(old) != len(receipt["plan"]["outputs"]):
+        raise recovery.Unavailable("producer plan has duplicate output IDs")
+    images = {i["reference"]: i for i in receipt["images"] if i["candidate"]}
+    matches = []
+    for item in value["outputs"]:
+        previous = old.get(item["id"], {})
+        if item["status"] != "build" or item["reference"] not in images or \
+                any(previous.get(key) != item.get(key) for key in recovery.IDENTITY):
+            continue
+        paths = recovery.input_paths(item)
+        if any(client.tree_entry(revision, path) != committed_input(origin["revision"], path)
+               for revision in {old_origin["revision"], source["run"]["head_sha"]} for path in paths):
+            continue
+        matches.append(item)
+    return matches
+
+
+def recover_outputs(value, origin, args):
+    """Recover only matching, tested outputs from the PR merged by this commit."""
+    report, restored = [], []
+    branch = os.environ.get("GITHUB_REF", "").removeprefix("refs/heads/")
+    if not any(p["status"] == "build" for p in value["outputs"]) or \
+            os.environ.get("GITHUB_EVENT_NAME") != "push" or branch not in ("master", "main"):
+        return restored, report
+    client = recovery.GitHub(origin["repository"], os.environ.get("GH_TOKEN", ""),
+                             os.environ.get("GITHUB_API_URL", "https://api.github.com"))
+    outputs = {p["id"]: p for p in value["outputs"]}
+    with tempfile.TemporaryDirectory(prefix="kernel-pr-recovery-") as temporary:
+        temporary = Path(temporary)
+        for source in client.sources(origin["revision"], branch):
+            run_id = str(source["run"]["id"])
+            directory = temporary / run_id
+            try:
+                client.download(source["metadata"], directory / "metadata", metadata=True)
+                metadata = read_json(directory / "metadata/receipt.json")
+                matches = matching_recovery_rows(client, source, metadata, value, origin)
+                if not matches or metadata.get("archive_digest") is None:
+                    report.append({"run_id": run_id, "result": "no_matching_archived_inputs"})
+                    continue
+                client.download(source["archive"], directory / "candidate")
+                if digest_file(directory / "metadata/receipt.json") != digest_file(directory / "candidate/receipt.json"):
+                    raise recovery.Unavailable("metadata and candidate artifact receipts differ")
+                receipt = load_candidates(directory / "candidate", check_run=False)
+            except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+                report.append({"run_id": run_id, "result": "rejected", "reason": str(error)})
+                print("Skipping PR artifacts from run " + run_id + ": " + str(error))
+                continue
+            # Validate the complete source archive before importing or producing
+            # any current-run worker receipt. GitHub/API transport errors above
+            # propagate instead of silently authorizing expensive compilation.
+            source_cache = directory / "cache"
+            source_cache.mkdir()
+            args.recovery_cache.mkdir(parents=True, exist_ok=True)
+            lkt(source_cache, "cache", "import", directory / "candidate/images.tar")
+            images = {i["reference"]: i for i in receipt["images"]}
+            previous = {p["id"]: p for p in receipt["plan"]["outputs"]}
+            restored_ids = []
+            for item in sorted(matches, key=lambda p: (p["variant"] in ("bcc", "perf"), p["id"])):
+                image = images[item["reference"]]
+                entry = next(p for p in image["platforms"] if p["platform"] == item["platform"])
+                if item["variant"] in ("bcc", "perf"):
+                    parent = outputs[item["dependencies"][0]]
+                    old_parent = previous.get(parent["id"])
+                    if old_parent is None or parent["status"] == "build":
+                        continue
+                    parent_image = images[old_parent["reference"]]
+                    parent_entry = next(p for p in parent_image["platforms"] if p["platform"] == parent["platform"])
+                    if parent["manifest_digest"] != parent_entry["descriptor"]["digest"]:
+                        report.append({"run_id": run_id, "id": item["id"], "result": "dependency_changed"})
+                        continue
+                destination = args.recovered / ("kernel-output-" + item["id"])
+                destination.mkdir(parents=True, exist_ok=True)
+                selected = ocidir(args.recovery_cache, item["id"])
+                source_ref = ocidir(source_cache) + "@" + image["root_digest"]
+                assemble_index([(source_ref, entry["descriptor"]["digest"])], selected)
+                export_layout(selected, item["reference"], args.recovery_cache, destination / "image.tar")
+                inspection = inspect_archive(destination / "image.tar")
+                root, runtime = target(inspection, item["reference"], item["platform"])
+                if len(root["platforms"]) != 1 or runtime["descriptor"] != entry["descriptor"]:
+                    raise ValueError("recovery changed the source runtime descriptor")
+                provenance = {"producer": receipt["producer"], "pull_request": source["pull"]["number"],
+                              "head_sha": source["run"]["head_sha"], "artifact_id": source["archive"]["id"],
+                              "artifact_digest": source["archive"]["digest"],
+                              "source_root_digest": image["root_digest"],
+                              "source_archive_digest": receipt["archive_digest"],
+                              "builder": image["builders"].get(item["platform"])}
+                item.update(status="recover", root_digest=root["descriptor"]["digest"],
+                            manifest_digest=entry["descriptor"]["digest"], recovery=provenance)
+                restored.append((item, destination))
+                restored_ids.append(item["id"])
+            if restored_ids:
+                write_json(args.output / ("recovery-source-" + run_id + ".json"), receipt)
+                report.append({"run_id": run_id, "result": "recovered", "outputs": restored_ids})
+            if not any(p["status"] == "build" for p in value["outputs"]):
+                break
+    if not report:
+        report.append({"result": "no_eligible_pr_artifacts"})
+    return restored, report
 
 
 def prepare(args):
     args.output.mkdir(parents=True, exist_ok=True)
     value = plan.plan(HERE, riscv_builder=args.riscv_builder)
+    origin = producer()
+    restored, report = recover_outputs(value, origin, args)
+    refresh_plan(value)
     write_json(args.output / "plan.json", value)
-    write_json(args.output / "run.json", producer())
-    outputs = {key: str(value[key]).lower() for key in ("has_builds", "has_kernel_builds", "has_tool_builds")}
+    write_json(args.output / "run.json", origin)
+    write_json(args.output / "recovery.json", report)
+    for item, directory in restored:
+        write_json(directory / "receipt.json", {
+            "schema_version": 1, "producer": origin,
+            "plan_digest": digest_file(args.output / "plan.json"), "output": item,
+            "status": "recovered", "root_digest": item["root_digest"],
+            "manifest_digest": item["manifest_digest"], "archive_digest": digest_file(directory / "image.tar")})
+    outputs = {key: str(value[key]).lower() for key in ("has_builds", "has_kernel_builds", "has_tool_builds", "has_recovered")}
     outputs.update(kernel_matrix=json.dumps(matrix(value, "kernel"), separators=(",", ":")),
                    tool_matrix=json.dumps(matrix(value, "tool"), separators=(",", ":")))
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as destination:
@@ -133,12 +267,14 @@ def prepare(args):
         value = read_json(args.output / "plan.json")
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
             summary.write("## Kernel build plan\n\n")
-            summary.write(f"Reuse {len(value['reused'])} outputs; build "
+            summary.write(f"Reuse {len(value['reused'])} published outputs; recover {len(value['recovered'])} PR outputs; build "
                           f"{len(value['kernel_matrix']['include'])} kernels and "
                           f"{len(value['tool_matrix']['include'])} tools.\n\n")
             for item in value["outputs"]:
                 if item["status"] == "build":
                     summary.write(f"- `{item['id']}` on `{item['build_platform']}`\n")
+            for entry in report:
+                summary.write("\n" + json.dumps(entry) + "\n")
 
 
 def pinned(reference, digest):
@@ -342,7 +478,7 @@ def assemble(args):
     with tempfile.TemporaryDirectory(prefix="kernel-assembly-") as temporary:
         temporary = Path(temporary)
         for number, (reference, rows) in enumerate(sorted(groups.items())):
-            changed = any(p["status"] == "build" for p in rows)
+            changed = any(p["status"] != "reuse" for p in rows)
             source_rows = []
             sources = []
             for item in rows:
@@ -391,7 +527,14 @@ def assemble(args):
                     sdk = entry["labels"].get(BUILD_IMAGE_LABEL, "")
                     if not re.fullmatch(r"linuxkit/[a-z0-9._/-]+:[A-Za-z0-9_.-]+", sdk):
                         raise ValueError("kernel lacks a supported module-builder SDK label")
-                    if sdk not in sdk_digests:
+                    item = next(p for p in rows if p["platform"] == entry["platform"])
+                    recovered_builder = item.get("recovery", {}).get("builder")
+                    if recovered_builder:
+                        if recovered_builder["reference"] != sdk or \
+                                (sdk in sdk_digests and sdk_digests[sdk] != recovered_builder["root_digest"]):
+                            raise ValueError("recovered kernel SDK differs from other candidate inputs")
+                        sdk_digests[sdk] = recovered_builder["root_digest"]
+                    elif sdk not in sdk_digests:
                         sdk_digests[sdk] = reg("image", "digest", sdk, capture=True).strip()
                     builders[entry["platform"]] = {"reference": sdk, "root_digest": plan.check_digest(sdk_digests[sdk])}
                 if len({pinned(b["reference"], b["root_digest"]) for b in builders.values()}) != 1:
@@ -703,6 +846,8 @@ def main():
     prepare_parser = commands.add_parser("plan")
     prepare_parser.add_argument("--output", type=Path, required=True)
     prepare_parser.add_argument("--riscv-builder", choices=("amd64", "arm64"), default="amd64")
+    prepare_parser.add_argument("--recovered", type=Path, default=Path("kernel-recovered"))
+    prepare_parser.add_argument("--recovery-cache", type=Path, default=Path("kernel-recovery-cache"))
     worker_parser = commands.add_parser("worker")
     worker_parser.add_argument("--plan-dir", type=Path, required=True)
     worker_parser.add_argument("--id", required=True)
